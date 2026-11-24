@@ -155,9 +155,6 @@ const Output = struct {
     /// the real target in a code span or raw HTML.
     fn textWord(output: *Output, word: []const u8) std.Io.Writer.Error!void {
         if (output.markIndex(.link) == null) return writeVisible(output.writer, word);
-        // Code inside a link is escaped too: its span can end early (a run as long as the capped
-        // fence, a look-alike `</codex>`), and the text after it would be link text. A `\` or a
-        // backtick then shows with an extra `\` inside the code, which is only cosmetic.
         var rest = word;
         while (std.mem.indexOfAny(u8, rest, link_text_escapes)) |index| {
             // The split falls before an ASCII byte, so no control character forms across it.
@@ -285,6 +282,12 @@ const Output = struct {
 
     fn tagMarkOpen(output: *Output, html_tag: *const html.Tag, mark: Mark, after: []const u8) void {
         if (output.markIndex(mark) != null) return;
+        // Inside a link, code is written as escaped text with no span: a span can end early
+        // (a run as long as its fence, a look-alike `</codex>`), and what follows it would be
+        // unescaped, free to fake the link's target.
+        if (mark == .code) {
+            if (output.markIndex(.link) != null) return;
+        }
         std.debug.assert(output.marks_open_count < mark_count);
         output.marks_open[output.marks_open_count] = mark;
         output.marks_open_count += 1;
@@ -747,20 +750,23 @@ test "writeHtml escapes a backslash in link text, so it can't cancel the other e
     try expectMarkdown(spoof, "[fake\\\\\\](https://fake.example\\\\\\) x](https://real.example)");
 }
 
-test "writeHtml escapes code inside a link too, since a code span can end early" {
-    // A run as long as the capped fence (16) ends the span; so does a look-alike `</codex>`.
+test "writeHtml writes code inside a link as escaped text, with no code span to break out of" {
+    // A code span can end early (a run as long as its fence, a look-alike `</codex>`), and what
+    // follows it would be unescaped; so inside a link there is no span at all.
     const ticks_16: [16]u8 = @splat('`');
     const escaped_16 = "\\`\\`\\`\\`" ++ "\\`\\`\\`\\`" ++ "\\`\\`\\`\\`" ++ "\\`\\`\\`\\`";
     const long_run = "<a href=\"https://real.example\"><code>x " ++ ticks_16 ++
         " ](https://fake.example) [</code></a>";
-    try expectMarkdown(long_run, "[" ++ ticks_16 ++ " x " ++ escaped_16 ++
-        " \\](https://fake.example\\) \\[ " ++ ticks_16 ++ "](https://real.example)");
-    const codex = "<a href=\"https://real.example\"><code>x</codex> " ++
-        "` ](https://fake.example) [ `</code></a>";
     try expectMarkdown(
-        codex,
-        "[`x \\` \\](https://fake.example\\) \\[ \\``](https://real.example)",
+        long_run,
+        "[x " ++ escaped_16 ++ " \\](https://fake.example\\) \\[](https://real.example)",
     );
+    const codex = "<a href=\"https://real.example\"><code>x</codex> ` y</code></a> " ++
+        "` ](https://fake.example)";
+    try expectMarkdown(codex, "[x \\` y](https://real.example) ` ](https://fake.example)");
+    const attribute = "<a href=\"https://real.example\"><code>x<span title=\"</code\">` y" ++
+        "</code></a> ` ](https://fake.example)";
+    try expectMarkdown(attribute, "[x\\` y](https://real.example) ` ](https://fake.example)");
 }
 
 test "writeHtml escapes backticks, < and its own [image] in link text" {

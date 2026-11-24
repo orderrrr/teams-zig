@@ -729,3 +729,6 @@ Chunks: 0.11.1.1 link text; 0.11.1.2 attributes in order; 0.11.1.3 link text esc
   - Tiger Style: the comment says a run as long as the capped fence (16) ends a code span, not a longer one; the test builds `ticks_16` with `@splat`.
   - STYLE: nothing new.
   - Deferred, to the owner (old behaviour): text in a link after a `<br>` gets no block-marker escape, so a `` ``` ``, `>`, `---` or `#` there can break the link or open a code fence that hides the rest of the message.
+- **Round 5** (the same three reviews of `01ca076`).
+  - mr-review (blocker, fix 2b): a look-alike `</code` (`</codex>`, or inside an attribute) stopped the fence count, so code inside a link could still end its span early and swallow the real target. Instead of patching the count again, inline code inside a link is now written as escaped text with no code span, which closes the whole class. Cost: code inside a link loses its backticks (cosmetic). Tests for `</codex>`, an attribute holding `</code`, and a 16-backtick run.
+  - STYLE and Tiger Style: no new findings.
