@@ -779,3 +779,48 @@ Chunks: 0.11.1.1 link text; 0.11.1.2 attributes in order; 0.11.1.3 link text esc
   - STYLE 2.3 / 6.5: `Link.sendable` is a method; the count-limit test builds its line at comptime.
   - Tiger Style: `linksFindAt` takes a `LinkBrackets` struct, so open and close can't swap; no alias for the address end; `LinkTargetUrl`'s fields are `url_start`, `url_end`, `end`; asserts on the bare finder's precondition and on the address range; `link_shortest` is the one source for the comptime bound and the test, which counts that exactly `link_count_max` links are written.
   - The gate pauses here for the owner's move of the Markdown code into `lib/md`.
+
+### Move of the Markdown code into `lib/md` (plan approved by the owner, 2026-11-24)
+
+Asked for by the owner on 2026-11-24, inside this release, which ships as **0.12.0** (the owner's answer): the fix pass, CommonMark links in `send`, and this move. The gate paused after round 17 (`48d164a`) and runs again on the moved code.
+
+**Files that move** (checked in the code: each imports only `std` and the others in this list; none imports a Teams type, the keychain or the network):
+
+| From | To | What it is |
+|---|---|---|
+| `src/chat/html.zig` | `lib/md/src/html.zig` | the HTML reader (`Reader`, `Tag`, `whitespace`) |
+| `src/chat/markdown.zig` | `lib/md/src/markdown.zig` | Teams HTML to Markdown (`messages`) |
+| `src/chat/teams_html.zig` | `lib/md/src/teams_html.zig` | Markdown to Teams HTML (`send`) |
+| `src/chat/text.zig` | `lib/md/src/text.zig` | `writeVisible` and `nextControl` (all of it; nothing in it is Teams-only) |
+
+Their tests move with them, inside each file, including the CommonMark spec examples and the round-trip tests. The repo has no fuzz tests (the reviewers' fuzz runs were scratch files), so none move; question 2 below.
+
+**Stays in `src/`**: `src/chat/Message.zig` (a Teams message type, which calls the conversion) and everything else. `src/chat/root.zig` drops its four re-exports.
+
+**New in `lib/md/`**: `build.zig` (a module `md` and a `test` step) and `build.zig.zon` (name `.md`, version `0.1.0`, `.dependencies = .{}`, the `.fingerprint` and `.paths` Zig 0.17 requires). `cd lib/md && zig build test` runs only its tests.
+
+**Public interface** (`lib/md/src/root.zig`, re-exports only, STYLE 1.3):
+
+- `writeMarkdownAsHtml(writer, markdown)`: Markdown to Teams HTML, for `send` (today `teams_html.writeMarkdown`).
+- `writeHtmlAsMarkdown(writer, html)`: Teams HTML to Markdown, for `messages` (today `markdown.writeHtml`).
+- `writeVisible(writer, bytes)` and `nextControl(bytes)`: control characters shown as `\xNN`, and the first one found (today `text.*`).
+- `link_count_max` and `link_shortest`: for the comptime bound in `commands.zig`.
+
+Nothing else is public; `html.zig`'s reader stays inside the library.
+
+**Root build**: `build.zig` makes the `md` module with `b.createModule` from `lib/md/src/root.zig` (by path, not a package dependency) and imports it into `teams` and the release module; `teams` code uses `@import("md")`. The root `test` step also runs the `md` tests, so `zig build test` runs the same 222 tests before and after. The root `build.zig.zon` keeps `.dependencies = .{}` and adds `lib` to `.paths`.
+
+**Chunks** (each committed once `zig build test` passes):
+
+1. **0.12.0**: `build.zig.zon` to 0.12.0 (its own chunk), then the PLAN section and CHANGELOG entry renamed to 0.12.0.
+2. **`lib/md` skeleton**: `build.zig`, `build.zig.zon`, an empty `src/root.zig`; `cd lib/md && zig build test` passes.
+3. **The move**: `git mv` the four files; `root.zig` re-exports the interface; the root `build.zig` wires `md`; `Message.zig` and `commands.zig` use `md.*`; `src/chat/root.zig` drops the four. No line of the moved code changes but its imports. Check: 222 tests before and after, and the built binary's `messages`/`send` output on the test fixtures unchanged.
+4. **README**: one line under "Build from source" that `lib/md` holds the Markdown code and `cd lib/md && zig build test` tests it.
+5. **Gate**: the three reviews of the moved code, until a round finds nothing new (fake-link stop rule as before for `messages`).
+
+**The owner's answers** (2026-11-24): (1) the new names, `writeMarkdownAsHtml` and `writeHtmlAsMarkdown`; (2) add the seeded round-trip test as its own chunk after the move.
+
+**Questions put to the owner:**
+
+1. The interface names `writeMarkdownAsHtml` / `writeHtmlAsMarkdown` (recommended), or keep today's file-level names `teams_html.writeMarkdown` / `markdown.writeHtml` through `md.teams_html` and `md.markdown`? Recommended: the new names, since `markdown.writeHtml` reads backwards (it writes Markdown). The files keep their names, so the move changes no code inside them.
+2. Fuzz tests: add one deterministic randomized round-trip test to `lib/md` (seeded PRNG, about 10,000 random links through both conversions, expecting the same target), or none? Recommended: add it as a chunk after the move, so the move itself changes no tests.
