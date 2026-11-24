@@ -48,6 +48,8 @@ The binary is `zig-out/bin/teams-zig`. It needs Zig 0.17 and the Xcode Command L
 
 `zig build release` builds the release binary for Apple silicon, `zig-out/release/teams-zig`.
 
+`lib/md` holds the Markdown code: Markdown to Teams HTML for `send`, and Teams HTML to Markdown for `messages`. It needs only Zig's standard library; `cd lib/md && zig build test` runs its tests alone.
+
 ## Sign in
 
 `teams-zig login` signs in through agent-browser, tested with version 0.43.0. Install it once:
