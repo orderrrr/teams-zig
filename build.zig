@@ -7,13 +7,15 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{ .whitelist = null, .default_target = .{} });
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = null });
 
+    const md = addMd(b, target, optimize);
     const teams = b.addModule("teams", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
     });
+    teams.addImport("md", md);
     linkMacos(b, teams, target);
-    const exe = addExe(b, teams, target, optimize);
+    const exe = addExe(b, teams, md, target, optimize);
     b.installArtifact(exe);
 
     const run_command = b.addRunArtifact(exe);
@@ -22,16 +24,19 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run teams-zig");
     run_step.dependOn(&run_command.step);
 
+    const run_md_tests = b.addRunArtifact(b.addTest(.{ .root_module = md }));
     const run_teams_tests = b.addRunArtifact(b.addTest(.{ .root_module = teams }));
     const run_exe_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
     const test_step = b.step("test", "Run tests");
+    test_step.dependOn(&run_md_tests.step);
     test_step.dependOn(&run_teams_tests.step);
     test_step.dependOn(&run_exe_tests.step);
 
     const release_target = b.resolveTargetQuery(release_target_query);
+    const release_md = addMd(b, release_target, .ReleaseSafe);
     const release_teams = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
-        .imports = &.{},
+        .imports = &.{.{ .name = "md", .module = release_md }},
         .target = release_target,
         .optimize = .ReleaseSafe,
         .link_libc = null,
@@ -55,7 +60,7 @@ pub fn build(b: *std.Build) void {
         .patchable_function_entry = 0,
     });
     linkMacos(b, release_teams, release_target);
-    const release_exe = addExe(b, release_teams, release_target, .ReleaseSafe);
+    const release_exe = addExe(b, release_teams, release_md, release_target, .ReleaseSafe);
     // Named teams-zig, as users run it; the release's tar file name carries the target.
     const install_release = b.addInstallArtifact(release_exe, .{
         .dest_dir = .{ .override = .{ .custom = "release" } },
@@ -70,9 +75,24 @@ pub fn build(b: *std.Build) void {
     release_step.dependOn(&install_release.step);
 }
 
+/// The Markdown library in `lib/md`, imported by path: it is part of this repo, not a package
+/// dependency.
+fn addMd(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path("lib/md/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+}
+
 fn addExe(
     b: *std.Build,
     teams: *std.Build.Module,
+    md: *std.Build.Module,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
 ) *std.Build.Step.Compile {
@@ -84,6 +104,7 @@ fn addExe(
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "teams", .module = teams },
+                .{ .name = "md", .module = md },
             },
         }),
     });

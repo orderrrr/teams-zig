@@ -2,7 +2,8 @@ const std = @import("std");
 const Io = std.Io;
 const teams = @import("teams");
 const chat = teams.chat;
-const writeVisible = chat.text.writeVisible;
+const md = @import("md");
+const writeVisible = md.writeVisible;
 const Seen = @import("Seen.zig");
 const short_time = @import("short_time.zig");
 const core_foundation = teams.macos.core_foundation;
@@ -63,9 +64,8 @@ pub const send_text_size_max = 16 * 1024;
 
 comptime {
     // `send` finds every link even in a message made only of the shortest ones.
-    const teams_html = chat.teams_html;
-    const link_size_min = teams_html.link_shortest.len;
-    std.debug.assert(teams_html.link_count_max * link_size_min >= send_text_size_max);
+    const link_size_min = md.link_shortest.len;
+    std.debug.assert(md.link_count_max * link_size_min >= send_text_size_max);
 }
 
 /// The longest `watch` waits after throttling or a failure before trying again.
@@ -232,12 +232,12 @@ pub const Command = union(enum) {
 
     /// `send` of `text` to the chat typed as `chat_text`, or null if the chat is empty, or the
     /// text holds only whitespace or a control character other than tab and newline: C0, DEL,
-    /// a UTF-8 C1 or a lone 8-bit C1 byte, as `messages` shows them (`chat.text.nextControl`).
+    /// a UTF-8 C1 or a lone 8-bit C1 byte, as `messages` shows them (`md.nextControl`).
     /// Borrows both. The size checks come later, in `runSend`.
     pub fn initSend(chat_text: []const u8, text: []const u8) ?Command {
         if (chat_text.len == 0) return null;
         if (std.mem.trim(u8, text, &std.ascii.whitespace).len == 0) return null;
-        if (chat.text.nextControl(text) != null) return null;
+        if (md.nextControl(text) != null) return null;
         return .{ .send = .{ .chat = .parse(chat_text), .text = text } };
     }
 
@@ -333,7 +333,7 @@ fn runSend(
 
     var html: Io.Writer.Allocating = .init(arena);
     // An Allocating writer fails only when it can't grow.
-    chat.teams_html.writeMarkdown(&html.writer, send.text) catch return error.OutOfMemory;
+    md.writeMarkdownAsHtml(&html.writer, send.text) catch return error.OutOfMemory;
     // The text holds more than whitespace (see `Command.parse`), so some HTML comes out.
     std.debug.assert(html.written().len > 0);
     if (html.written().len > chat.Client.content_size_max) return error.SendTextTooLong;

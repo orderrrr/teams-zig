@@ -5,8 +5,7 @@ const Message = @This();
 const std = @import("std");
 const json = @import("json.zig");
 const mri = @import("mri.zig");
-const markdown = @import("markdown.zig");
-const text = @import("text.zig");
+const md = @import("md");
 const Owned = @import("Owned.zig").Owned;
 
 // Every string borrows the arena of the `List` or page that parsed it.
@@ -65,11 +64,11 @@ pub fn writeText(message: *const Message, writer: *std.Io.Writer) std.Io.Writer.
     if (std.mem.eql(u8, message.message_type, "Text")) {
         // Drop `\r`, writing the pieces separately so no control character forms across it.
         var pieces = std.mem.splitScalar(u8, message.content, '\r');
-        while (pieces.next()) |piece| try text.writeVisible(writer, piece);
+        while (pieces.next()) |piece| try md.writeVisible(writer, piece);
         return;
     }
 
-    return markdown.writeHtml(writer, message.content);
+    return md.writeHtmlAsMarkdown(writer, message.content);
 }
 
 /// Parses one messages response. `arena` owns everything returned.
