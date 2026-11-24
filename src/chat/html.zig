@@ -1,7 +1,6 @@
 //! Reading the HTML in Teams messages, one piece at a time.
 
 const std = @import("std");
-const writeVisible = @import("text.zig").writeVisible;
 
 /// One piece of a message's HTML.
 pub const Token = union(enum) {
@@ -75,19 +74,34 @@ pub const Reader = struct {
         defer std.debug.assert(reader.rest.len < rest_len_before);
 
         if (reader.rest[0] == '<') {
-            // The first `>` ends the tag; Teams writes `>` in values as `&gt;`. An unterminated
-            // tag runs to the end of the content.
-            const close_index = std.mem.indexOfScalar(u8, reader.rest, '>') orelse reader.rest.len;
+            // The first `>` outside a quoted value ends the tag, as in a browser. An
+            // unterminated tag runs to the end of the content.
+            const close_index = tagEnd(reader.rest) orelse reader.rest.len;
             const inside = reader.rest[1..close_index];
             reader.rest = reader.rest[@min(close_index + 1, reader.rest.len)..];
             return .{ .tag = parseTag(inside) };
         }
+        return reader.nextText("<&");
+    }
+
+    /// The next piece of an attribute value: text or an entity. A value holds no tags, so a
+    /// `<` is text, as a browser reads it.
+    pub fn nextInValue(reader: *Reader) ?Token {
+        if (reader.rest.len == 0) return null;
+        const rest_len_before: u32 = @intCast(reader.rest.len);
+        defer std.debug.assert(reader.rest.len < rest_len_before);
+        return reader.nextText("&");
+    }
+
+    /// An entity, or text up to the next byte in `markup` or entity, so two-byte control
+    /// characters stay together.
+    fn nextText(reader: *Reader, markup: []const u8) Token {
+        std.debug.assert(reader.rest.len > 0);
         if (entityAt(reader.rest)) |entity| {
             reader.rest = reader.rest[entity[0].len..];
             return .{ .entity = entity[1] };
         }
-        // Text runs to the next tag or entity, so two-byte control characters stay together.
-        const next_markup = std.mem.indexOfAny(u8, reader.rest[1..], "<&");
+        const next_markup = std.mem.indexOfAny(u8, reader.rest[1..], markup);
         const run_len = if (next_markup) |index| index + 1 else reader.rest.len;
         const run = reader.rest[0..run_len];
         reader.rest = reader.rest[run_len..];
@@ -95,15 +109,31 @@ pub const Reader = struct {
     }
 };
 
-/// Writes an attribute value with its entities decoded and its control bytes shown as `\xNN`.
-pub fn writeDecoded(writer: *std.Io.Writer, raw: []const u8) std.Io.Writer.Error!void {
-    var reader: Reader = .{ .rest = raw };
-    while (reader.next()) |token| switch (token) {
-        .text => |run| try writeVisible(writer, run),
-        .entity => |replacement| try writer.writeAll(replacement),
-        // A value holds no tags; anything that looks like one is dropped.
-        .tag => {},
-    };
+/// Where the tag that `rest` starts ends: the first `>` outside a quoted value, or null. A
+/// quote opens a value only right after `=`, as in a browser, so `class=it's` quotes nothing.
+fn tagEnd(rest: []const u8) ?usize {
+    std.debug.assert(rest[0] == '<');
+    var quote: ?u8 = null;
+    var after_equals = false;
+    for (rest, 0..) |byte, index| {
+        if (quote) |open| {
+            if (byte == open) quote = null;
+            continue;
+        }
+        switch (byte) {
+            '>' => return index,
+            '"', '\'' => if (after_equals) {
+                quote = byte;
+            },
+            else => {},
+        }
+        if (byte == '=') {
+            after_equals = true;
+        } else if (!std.ascii.isWhitespace(byte)) {
+            after_equals = false;
+        }
+    }
+    return null;
 }
 
 fn parseTag(inside: []const u8) Tag {
@@ -233,18 +263,19 @@ test "Tag.attribute never reads a name inside another attribute's quoted value" 
     try std.testing.expectEqual(null, hidden.attribute("href"));
 }
 
-test "a > inside a quoted value ends the tag early, harmlessly" {
-    var reader: Reader = .{ .rest = "<a href=\"x>y\">fake</a>" };
+test "a > inside a quoted value doesn't end the tag, as in a browser" {
+    var reader: Reader = .{ .rest = "<a href=\"x>y\" title='p>q' class=it's>fake</a>" };
     const tag = reader.next().?.tag;
     try std.testing.expect(tag.is("a"));
-    try std.testing.expectEqualStrings("x", tag.attribute("href").?);
-    try std.testing.expectEqualStrings("y\">fake", reader.next().?.text);
+    try std.testing.expectEqualStrings("x>y", tag.attribute("href").?);
+    try std.testing.expectEqualStrings("p>q", tag.attribute("title").?);
+    try std.testing.expectEqualStrings("fake", reader.next().?.text);
 }
 
-test "writeDecoded decodes entities and shows control bytes" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-
-    try writeDecoded(&out.writer, "https://x/?a=1&amp;b=\x1b<i>2");
-    try std.testing.expectEqualStrings("https://x/?a=1&b=\\x1b2", out.written());
+test "nextInValue reads text and entities, and a < as text, since a value holds no tags" {
+    var reader: Reader = .{ .rest = "https://x/?a=1&amp;b<i>2" };
+    try std.testing.expectEqualStrings("https://x/?a=1", reader.nextInValue().?.text);
+    try std.testing.expectEqualStrings("&", reader.nextInValue().?.entity);
+    try std.testing.expectEqualStrings("b<i>2", reader.nextInValue().?.text);
+    try std.testing.expectEqual(null, reader.nextInValue());
 }

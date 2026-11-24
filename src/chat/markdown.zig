@@ -229,7 +229,12 @@ const Output = struct {
             if (html_tag.closing) return output.closeMark(mark);
             // No code span may overlap a link: code open around it would hide the link's real
             // `](href)`, or close inside it with a raw backtick.
-            if (mark == .link) try output.closeMark(.code);
+            // A second link closes the first, as in a browser, which gives the text after it to
+            // the new link.
+            if (mark == .link) {
+                try output.closeMark(.code);
+                try output.closeMark(.link);
+            }
             return output.tagMarkOpen(html_tag, mark, after);
         }
         if (html_tag.closing) return output.tagClose(html_tag);
@@ -326,17 +331,18 @@ const Output = struct {
         try output.writer.writeAll(">)");
     }
 
-    /// The link's target, decoded, inside `<…>`: there only `<`, `>`, `\` and line breaks
-    /// matter, so those get a `\` or, for tab, CR and LF, are dropped, as browsers drop them.
-    /// Nothing in the target can then end it early or make the link invalid (so that a typed
-    /// `[text]: …` line elsewhere could supply a fake target).
+    /// The link's target, decoded, inside `<…>`. There CommonMark reads `<`, `>`, `\`, `&`
+    /// (entity references) and line breaks, so those get a `\` or, for tab, CR and LF, are
+    /// dropped, as browsers drop them. Nothing in the target can then end it early, change it,
+    /// or make the link invalid; an invalid link would let a typed `[text]: …` line elsewhere
+    /// supply a fake target.
     fn closeMarkLinkTarget(output: *Output) std.Io.Writer.Error!void {
         var reader: html.Reader = .{ .rest = output.link_href };
-        while (reader.next()) |token| switch (token) {
-            .text => |run| try writeLinkTarget(output.writer, run),
-            .entity => |replacement| try writeLinkTarget(output.writer, replacement),
-            // A value holds no tags; anything that looks like one is dropped.
-            .tag => {},
+        while (reader.nextInValue()) |token| switch (token) {
+            .text => |run| try closeMarkLinkTargetRun(output.writer, run),
+            .entity => |replacement| try closeMarkLinkTargetRun(output.writer, replacement),
+            // `nextInValue` reads no tags.
+            .tag => unreachable,
         };
     }
 
@@ -399,12 +405,12 @@ const Output = struct {
     /// An emoji's `alt`, decoded, written as text is, so inside a link it is escaped too.
     fn tagOpenImageAlt(output: *Output, alt: []const u8) std.Io.Writer.Error!void {
         var reader: html.Reader = .{ .rest = alt };
-        while (reader.next()) |token| switch (token) {
+        while (reader.nextInValue()) |token| switch (token) {
             .text => |run| try output.textWord(run),
             // Entities decode to `&`, `<`, `>`, quotes or a space; inside a link, `<` gets a `\`.
             .entity => |replacement| try output.textWord(replacement),
-            // A value holds no tags; anything that looks like one is dropped.
-            .tag => {},
+            // `nextInValue` reads no tags.
+            .tag => unreachable,
         };
     }
 
@@ -613,23 +619,32 @@ const Output = struct {
     }
 };
 
-/// Writes part of a link's target: `<`, `>` and `\` get a `\`; tab, CR and LF are dropped.
-/// Every split falls at an ASCII byte and each piece is written on its own, so no control
-/// character forms across a dropped byte.
-fn writeLinkTarget(writer: *std.Io.Writer, target: []const u8) std.Io.Writer.Error!void {
+/// Writes part of a link's target: `<`, `>`, `\` and `&` get a `\`; tab, CR and LF are
+/// dropped. Every split falls at an ASCII byte and each piece is written on its own, so no
+/// control character forms across a dropped byte.
+fn closeMarkLinkTargetRun(writer: *std.Io.Writer, target: []const u8) std.Io.Writer.Error!void {
     var rest = target;
-    while (std.mem.indexOfAny(u8, rest, "<>\\\t\r\n")) |index| {
+    while (std.mem.indexOfAny(u8, rest, link_target_escapes)) |index| {
         try writeVisible(writer, rest[0..index]);
         switch (rest[index]) {
             '\t', '\r', '\n' => {},
-            else => {
+            '<', '>', '\\', '&' => {
                 try writer.writeByte('\\');
                 try writer.writeByte(rest[index]);
             },
+            // `indexOfAny` found one of `link_target_escapes`.
+            else => unreachable,
         }
         rest = rest[index + 1 ..];
     }
     try writeVisible(writer, rest);
+}
+
+const link_target_escapes = "<>\\&\t\r\n";
+
+comptime {
+    // `closeMarkLinkTargetRun` splits at these bytes; ASCII ones never cut a character in two.
+    for (link_target_escapes) |byte| std.debug.assert(byte < 0x80);
 }
 
 /// Where a `\` goes so that `word`, starting a line, reads as text rather than a Markdown block
@@ -887,9 +902,30 @@ test "writeHtml writes a link's target in angle brackets, so nothing in it can c
     );
 }
 
+test "writeHtml shows the whole target a browser would follow" {
+    // A raw `<` or a quoted `>` stays in the target; `&` gets a `\`, since CommonMark would
+    // decode `&#104;` in a target; a second `<a>` closes the first, as in a browser.
+    try expectMarkdown(
+        "<a href=\"https://real.example<@fake.example/\">click</a>",
+        "[click](<https://real.example\\<@fake.example/>)",
+    );
+    try expectMarkdown(
+        "<a href=\"https://real.example>@fake.example/\">click</a>",
+        "[click](<https://real.example\\>@fake.example/>)",
+    );
+    try expectMarkdown(
+        "<a href=\"&amp;#104;ttps://fake.example\">click</a>",
+        "[click](<\\&#104;ttps://fake.example>)",
+    );
+    try expectMarkdown(
+        "<a href=\"https://real.example\"><a href=\"https://fake.example\">x</a>y</a>",
+        "[x](<https://fake.example>)y",
+    );
+}
+
 test "writeHtml writes links with their target decoded and visible" {
     const link = "see <a href=\"https://x/?a=1&amp;b=2\">fake</a>";
-    try expectMarkdown(link, "see [fake](<https://x/?a=1&b=2>)");
+    try expectMarkdown(link, "see [fake](<https://x/?a=1\\&b=2>)");
     try expectMarkdown("<a href=\"https://x/\x1b[2J\">fake</a>", "[fake](<https://x/\\x1b[2J>)");
     try expectMarkdown("<a href=\"https://x/\"></a>fake", "fake");
 }
