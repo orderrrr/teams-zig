@@ -691,3 +691,7 @@ M8.1 of the first plan, run on 2026-11-23 with the owner's go-ahead, before M8 c
   - mr-review: `login` builds the profile path in a stack buffer too (STYLE 6.5, as round 6 did in the test), so it has no allocation or `OutOfMemory` arm; the `main.zig` comment names `read_seconds_max` instead of repeating "120 s".
   - STYLE and Tiger Style: no new findings.
 - **Round 8** (the same three reviews of `4bb8357`): no new findings from mr-review, STYLE or Tiger Style. **Gate passed again** after the owner's answers. M8 resolves after the release (M8.12).
+
+### M8.12 first release
+
+On 2026-11-24, with the owner's go-ahead in the work session ("you have my permission to run it.. all of this"): pushed `main` (`af5afeb..ffe1d9d`), tagged and pushed `v0.11.0`, ran `zig build release`, and published <https://github.com/orderrrr/teams-zig/releases/tag/v0.11.0> with `teams-zig-0.11.0-aarch64-macos.tar.gz` (631,568 bytes) and `SHA256SUMS`. The first `gh release create` failed with HTTP 408 on the asset upload and left no release behind; one retry succeeded. Check: the README's `curl` steps downloaded both files, `shasum -c` passed, the tar held `teams-zig`, it ran, and `mcp` reported 0.11.0. A `curl` download gets no `com.apple.quarantine` attribute (only `com.apple.provenance`), which settles the plan's open point; a browser download was not tried. **M8 resolved at 0.11.0.**
