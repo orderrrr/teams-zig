@@ -2,6 +2,14 @@
 
 One entry per milestone. The version lives in `build.zig.zon`.
 
+## 0.11.1: link text, link spoofing and 8-bit control bytes
+
+- Fixed: in `send`, link text ends at the first `]`. Before, `[x] and [y](https://z.example)` sent a link whose text was "x] and [y".
+- Fixed: `messages` read a link's target from the first `href=` in the tag, even inside another attribute's quoted value, so a message could show a fake target. It now reads the attributes in order.
+- Fixed: `messages` writes `[`, `]` and `)` in link text with a backslash, so link text can't end the link early or show a second, fake link.
+- Fixed: a lone byte from 0x80 to 0x9F that isn't part of a valid UTF-8 character shows as `\xNN`, as other control characters do, and `send` refuses it. Some terminals obey such a byte as a C1 control.
+- Known limits, not fixed: marks around a code block (`<pre>`), a `</codex` tag, list items that run over more than one line, the start number of a numbered list, and quotes inside quotes can show imperfectly in `messages`.
+
 ## 0.11.0 (M8): `teams-zig login` and a release binary
 
 - `teams-zig login` replaces `scripts/teams-token.fish`, which is gone. It opens Teams in agent-browser (tested with 0.43.0) with the script's profile, waits up to 300 seconds for you to sign in, reads the skype token and region from the requests Teams makes, and closes the browser. It needs agent-browser on `PATH`, but no fish and no jq.
