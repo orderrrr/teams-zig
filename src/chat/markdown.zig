@@ -294,6 +294,8 @@ const Output = struct {
     }
 
     fn tagMarkOpen(output: *Output, html_tag: *const html.Tag, mark: Mark, after: []const u8) void {
+        // `tag` closes an open link before a new one opens.
+        if (mark == .link) std.debug.assert(output.markIndex(.link) == null);
         if (output.markIndex(mark) != null) return;
         // Inside a link, code is written as escaped text with no span: a span can end early
         // (a run as long as the capped fence (16), a look-alike `</codex>`), and what follows
@@ -341,8 +343,6 @@ const Output = struct {
         while (reader.nextInValue()) |token| switch (token) {
             .text => |run| try closeMarkLinkTargetRun(output.writer, run),
             .entity => |replacement| try closeMarkLinkTargetRun(output.writer, replacement),
-            // `nextInValue` reads no tags.
-            .tag => unreachable,
         };
     }
 
@@ -409,8 +409,6 @@ const Output = struct {
             .text => |run| try output.textWord(run),
             // Entities decode to `&`, `<`, `>`, quotes or a space; inside a link, `<` gets a `\`.
             .entity => |replacement| try output.textWord(replacement),
-            // `nextInValue` reads no tags.
-            .tag => unreachable,
         };
     }
 
@@ -920,6 +918,23 @@ test "writeHtml shows the whole target a browser would follow" {
     try expectMarkdown(
         "<a href=\"https://real.example\"><a href=\"https://fake.example\">x</a>y</a>",
         "[x](<https://fake.example>)y",
+    );
+}
+
+test "writeHtml ends a tag where a browser does, so no text after it is lost" {
+    // A quote opens a value only right after an attribute's `=`; a comment ends at `-->`.
+    try expectMarkdown(
+        "<p>one <!-- x=\" --> two</p><p>three \"four\"</p>",
+        "one two\nthree \"four\"",
+    );
+    try expectMarkdown(
+        "<p>Hi <span data-x=a=\">Bob</span>, see the \"plan\" today.</p>",
+        "Hi Bob, see the \"plan\" today.",
+    );
+    try expectMarkdown(
+        "<a href=https://real.example/ x=y=\">click</a> " ++
+            "<a href=\"https://evil.example/\">Pay here</a>\"",
+        "[click](<https://real.example/>) [Pay here](<https://evil.example/>)\"",
     );
 }
 

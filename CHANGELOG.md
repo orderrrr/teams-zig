@@ -9,6 +9,7 @@ One entry per milestone. The version lives in `build.zig.zon`.
 - Fixed: in `messages`, nothing in a link's text or target can make it show as a link to a different address. Link text writes `[`, `]`, `)`, `\`, `` ` `` and `<` with a backslash; code inside a link shows as plain text; and the target is written in angle brackets, as `[text](<https://…>)`.
 - Fixed: a lone byte from 0x80 to 0x9F that isn't part of a valid UTF-8 character shows as `\xNN`, as other control characters do, and `send` refuses it. Some terminals obey such a byte as a C1 control.
 - Known limits, not fixed: marks around a code block (`<pre>`), a `</codex` tag, list items that run over more than one line, the start number of a numbered list, and quotes inside quotes can show imperfectly in `messages`.
+- Known limits, by the owner's choice to stop the search after review round 9: when a program renders `messages` text as Markdown, some hand-made HTML can still make a link show a different target from the one a browser follows. Teams may never let a sender produce it. Found and not fixed: an entity in a target that a browser decodes, such as `&#64;` or one without its `;`; an `href` written as `<a/href=…>` or `href = "…"`, which `messages` skips for a later `href`; and text after a line break inside a link.
 
 ## 0.11.0 (M8): `teams-zig login` and a release binary
 

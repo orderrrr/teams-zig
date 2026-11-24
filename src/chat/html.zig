@@ -62,6 +62,12 @@ const entities = [_]struct { []const u8, []const u8 }{
     .{ "&nbsp;", " " },
 };
 
+/// One piece of an attribute value, which holds no tags.
+pub const ValueToken = union(enum) {
+    text: []const u8,
+    entity: []const u8,
+};
+
 /// Splits HTML into tokens. Never fails: an unterminated tag is dropped, and an `&` that starts
 /// no known entity is text.
 pub const Reader = struct {
@@ -74,19 +80,22 @@ pub const Reader = struct {
         defer std.debug.assert(reader.rest.len < rest_len_before);
 
         if (reader.rest[0] == '<') {
-            // The first `>` outside a quoted value ends the tag, as in a browser. An
-            // unterminated tag runs to the end of the content.
-            const close_index = tagEnd(reader.rest) orelse reader.rest.len;
+            // The tag ends where a browser ends it (see `nextTagEnd`). An unterminated tag
+            // runs to the end of the content.
+            const close_index = nextTagEnd(reader.rest) orelse reader.rest.len;
             const inside = reader.rest[1..close_index];
             reader.rest = reader.rest[@min(close_index + 1, reader.rest.len)..];
-            return .{ .tag = parseTag(inside) };
+            return .{ .tag = nextTagParse(inside) };
         }
-        return reader.nextText("<&");
+        return switch (reader.nextText("<&")) {
+            .text => |run| .{ .text = run },
+            .entity => |replacement| .{ .entity = replacement },
+        };
     }
 
     /// The next piece of an attribute value: text or an entity. A value holds no tags, so a
     /// `<` is text, as a browser reads it.
-    pub fn nextInValue(reader: *Reader) ?Token {
+    pub fn nextInValue(reader: *Reader) ?ValueToken {
         if (reader.rest.len == 0) return null;
         const rest_len_before: u32 = @intCast(reader.rest.len);
         defer std.debug.assert(reader.rest.len < rest_len_before);
@@ -95,8 +104,10 @@ pub const Reader = struct {
 
     /// An entity, or text up to the next byte in `markup` or entity, so two-byte control
     /// characters stay together.
-    fn nextText(reader: *Reader, markup: []const u8) Token {
+    fn nextText(reader: *Reader, markup: []const u8) ValueToken {
         std.debug.assert(reader.rest.len > 0);
+        // An entity is only read at the start of a run, so every run must stop at an `&`.
+        std.debug.assert(std.mem.indexOfScalar(u8, markup, '&') != null);
         if (entityAt(reader.rest)) |entity| {
             reader.rest = reader.rest[entity[0].len..];
             return .{ .entity = entity[1] };
@@ -109,34 +120,77 @@ pub const Reader = struct {
     }
 };
 
-/// Where the tag that `rest` starts ends: the first `>` outside a quoted value, or null. A
-/// quote opens a value only right after `=`, as in a browser, so `class=it's` quotes nothing.
-fn tagEnd(rest: []const u8) ?usize {
+/// Where the tag that `rest` starts ends, as a browser ends it, or null if it doesn't. A start
+/// tag ends at the first `>` outside a quoted value, and a quote opens a value only right after
+/// an attribute's `=` (so `class=it's` and `x=y="` quote nothing). A comment ends at `-->`; an
+/// end tag or any other `<!`/`<?` markup ends at the first `>`.
+fn nextTagEnd(rest: []const u8) ?u32 {
     std.debug.assert(rest[0] == '<');
-    var quote: ?u8 = null;
-    var after_equals = false;
-    for (rest, 0..) |byte, index| {
-        if (quote) |open| {
-            if (byte == open) quote = null;
+    std.debug.assert(rest.len <= std.math.maxInt(u32));
+    if (std.mem.startsWith(u8, rest, "<!--")) {
+        const end = std.mem.indexOfPos(u8, rest, 4, "-->") orelse return null;
+        return @intCast(end + 2);
+    }
+    if (rest.len < 2) return null;
+    switch (rest[1]) {
+        '!', '?', '/' => {
+            const end = std.mem.indexOfScalar(u8, rest, '>') orelse return null;
+            return @intCast(end);
+        },
+        else => {},
+    }
+    return nextTagEndStart(rest);
+}
+
+/// The browser's states for a start tag's attributes, as far as they decide where it ends.
+const AttributeState = enum {
+    name,
+    between,
+    attribute_name,
+    after_attribute_name,
+    before_value,
+    quoted,
+    unquoted,
+};
+
+fn nextTagEndStart(rest: []const u8) ?u32 {
+    var state: AttributeState = .name;
+    var quote: u8 = 0;
+    for (rest[1..], 1..) |byte, index| {
+        if (state == .quoted) {
+            if (byte == quote) state = .between;
             continue;
         }
-        switch (byte) {
-            '>' => return index,
-            '"', '\'' => if (after_equals) {
-                quote = byte;
+        if (byte == '>') return @intCast(index);
+        const space = std.ascii.isWhitespace(byte);
+        state = switch (state) {
+            .name => if (space or byte == '/') .between else .name,
+            .between => if (space or byte == '/') .between else .attribute_name,
+            .attribute_name => switch (byte) {
+                '=' => .before_value,
+                '/' => .between,
+                else => if (space) .after_attribute_name else .attribute_name,
             },
-            else => {},
-        }
-        if (byte == '=') {
-            after_equals = true;
-        } else if (!std.ascii.isWhitespace(byte)) {
-            after_equals = false;
-        }
+            .after_attribute_name => switch (byte) {
+                '=' => .before_value,
+                '/' => .between,
+                else => if (space) .after_attribute_name else .attribute_name,
+            },
+            .before_value => switch (byte) {
+                '"', '\'' => quoted: {
+                    quote = byte;
+                    break :quoted .quoted;
+                },
+                else => if (space) .before_value else .unquoted,
+            },
+            .unquoted => if (space) .between else .unquoted,
+            .quoted => unreachable,
+        };
     }
     return null;
 }
 
-fn parseTag(inside: []const u8) Tag {
+fn nextTagParse(inside: []const u8) Tag {
     const closing = std.mem.startsWith(u8, inside, "/");
     const after_slash = if (closing) inside[1..] else inside;
     const name_len = for (after_slash, 0..) |byte, index| {
@@ -270,6 +324,19 @@ test "a > inside a quoted value doesn't end the tag, as in a browser" {
     try std.testing.expectEqualStrings("x>y", tag.attribute("href").?);
     try std.testing.expectEqualStrings("p>q", tag.attribute("title").?);
     try std.testing.expectEqualStrings("fake", reader.next().?.text);
+}
+
+test "Reader ends tags where a browser does" {
+    // `=` with spaces still opens a quoted value; a quote inside an unquoted value doesn't.
+    var spaced: Reader = .{ .rest = "<a href = \"x>y\">fake" };
+    _ = spaced.next().?.tag;
+    try std.testing.expectEqualStrings("fake", spaced.next().?.text);
+    var unquoted: Reader = .{ .rest = "<a x=y=\">fake\"" };
+    _ = unquoted.next().?.tag;
+    try std.testing.expectEqualStrings("fake\"", unquoted.next().?.text);
+    var comment: Reader = .{ .rest = "<!-- x=\" > --> fake" };
+    _ = comment.next().?.tag;
+    try std.testing.expectEqualStrings(" fake", comment.next().?.text);
 }
 
 test "nextInValue reads text and entities, and a < as text, since a value holds no tags" {
