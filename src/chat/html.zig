@@ -29,19 +29,25 @@ pub const Tag = struct {
     /// (`title="href=…"`) is never read as an attribute.
     pub fn attribute(tag: *const Tag, name: []const u8) ?[]const u8 {
         std.debug.assert(name.len > 0);
-        var rest = tag.attributes;
-        while (true) {
-            rest = std.mem.trimStart(u8, rest, &std.ascii.whitespace);
-            if (rest.len == 0) return null;
+        std.debug.assert(std.mem.indexOfAny(u8, name, attribute_name_ends) == null);
+        var rest = std.mem.trimStart(u8, tag.attributes, &std.ascii.whitespace);
+        while (rest.len > 0) {
+            const rest_len_before = rest.len;
             const name_end = std.mem.indexOfAny(u8, rest, attribute_name_ends) orelse rest.len;
-            const found = rest[0..name_end];
+            const attribute_name = rest[0..name_end];
             rest = rest[name_end..];
             // A name with no `=` has no value; whitespace follows it, or the end.
-            if (!std.mem.startsWith(u8, rest, "=")) continue;
-            const value = attributeValue(rest[1..]);
-            rest = rest[1 + value.len_written ..];
-            if (std.ascii.eqlIgnoreCase(found, name)) return value.text;
+            if (std.mem.startsWith(u8, rest, "=")) {
+                const value = attributeValue(rest[1..]);
+                std.debug.assert(value.len_written <= rest.len - 1);
+                rest = rest[1 + value.len_written ..];
+                if (std.ascii.eqlIgnoreCase(attribute_name, name)) return value.text;
+            }
+            rest = std.mem.trimStart(u8, rest, &std.ascii.whitespace);
+            // Every pass reads a name or an `=`, so the loop ends.
+            std.debug.assert(rest.len < rest_len_before);
         }
+        return null;
     }
 
     const attribute_name_ends = "=" ++ std.ascii.whitespace;
@@ -117,23 +123,30 @@ fn parseTag(inside: []const u8) Tag {
 /// An attribute's value, and how many bytes it takes as written, quotes included.
 const AttributeValue = struct {
     text: []const u8,
-    len_written: usize,
+    len_written: u32,
 };
 
 /// The value at the start of `rest`: quoted with `"` or `'`, or up to the next space.
 fn attributeValue(rest: []const u8) AttributeValue {
+    const value = attributeValueRead(rest);
+    std.debug.assert(value.len_written <= rest.len);
+    std.debug.assert(value.text.len <= value.len_written);
+    return value;
+}
+
+fn attributeValueRead(rest: []const u8) AttributeValue {
     if (rest.len == 0) return .{ .text = rest, .len_written = 0 };
     switch (rest[0]) {
         '"', '\'' => |quote| {
             // An unclosed quote runs to the end.
             const end = std.mem.indexOfScalar(u8, rest[1..], quote) orelse {
-                return .{ .text = rest[1..], .len_written = rest.len };
+                return .{ .text = rest[1..], .len_written = @intCast(rest.len) };
             };
-            return .{ .text = rest[1..][0..end], .len_written = end + 2 };
+            return .{ .text = rest[1..][0..end], .len_written = @intCast(end + 2) };
         },
         else => {
             const end = std.mem.indexOfAny(u8, rest, &std.ascii.whitespace) orelse rest.len;
-            return .{ .text = rest[0..end], .len_written = end };
+            return .{ .text = rest[0..end], .len_written = @intCast(end) };
         },
     }
 }

@@ -10,6 +10,10 @@ const std = @import("std");
 pub fn writeVisible(writer: *std.Io.Writer, bytes: []const u8) std.Io.Writer.Error!void {
     var rest = bytes;
     while (nextControl(rest)) |control| {
+        // Each pass writes at least one byte of `rest`, so the loop ends.
+        std.debug.assert(control.len > 0);
+        std.debug.assert(control.len <= 2);
+        std.debug.assert(control.index + control.len <= rest.len);
         try writer.writeAll(rest[0..control.index]);
         const control_bytes = rest[control.index..][0..control.len];
         for (control_bytes) |byte| try writer.print("\\x{x:0>2}", .{byte});
@@ -20,20 +24,25 @@ pub fn writeVisible(writer: *std.Io.Writer, bytes: []const u8) std.Io.Writer.Err
 
 /// Where a control character starts in some bytes, and how many bytes it takes.
 pub const Control = struct {
-    index: usize,
+    index: u32,
     len: u8,
 };
 
 /// The first control character in `bytes`, or null if there is none. It steps over whole UTF-8
 /// characters, so a byte that continues a valid character is never a control on its own.
 pub fn nextControl(bytes: []const u8) ?Control {
-    var index: usize = 0;
+    // Message bodies are at most a few MiB, so a u32 index reaches every byte.
+    std.debug.assert(bytes.len <= std.math.maxInt(u32));
+    var index: u32 = 0;
     while (index < bytes.len) {
         const rest = bytes[index..];
-        const control_len = controlLenAt(rest);
+        const control_len = nextControlLen(rest);
         std.debug.assert(control_len <= rest.len);
         if (control_len > 0) return .{ .index = index, .len = control_len };
-        index += characterLenAt(rest);
+        const character_len = nextControlCharacterLen(rest);
+        std.debug.assert(character_len > 0);
+        std.debug.assert(character_len <= rest.len);
+        index += character_len;
     }
     return null;
 }
@@ -43,7 +52,7 @@ pub fn nextControl(bytes: []const u8) ?Control {
 /// control. A `C2` with nothing after it counts as 1: whatever follows in the output (say,
 /// after a dropped HTML tag) could complete it into a C1 control. Tab and newline are not
 /// control characters here. `rest` must start at a character, not inside one.
-fn controlLenAt(rest: []const u8) u8 {
+fn nextControlLen(rest: []const u8) u8 {
     std.debug.assert(rest.len > 0);
     if (!isVisible(rest[0])) return 1;
     switch (rest[0]) {
@@ -59,11 +68,11 @@ fn controlLenAt(rest: []const u8) u8 {
 
 /// How many bytes the character at the start of `rest` takes: a whole valid UTF-8 sequence, or
 /// 1 for a byte that starts none.
-fn characterLenAt(rest: []const u8) u8 {
+fn nextControlCharacterLen(rest: []const u8) u8 {
     std.debug.assert(rest.len > 0);
     const len = std.unicode.utf8ByteSequenceLength(rest[0]) catch return 1;
     if (len > rest.len) return 1;
-    _ = std.unicode.utf8Decode(rest[0..len]) catch return 1;
+    if (!std.unicode.utf8ValidateSlice(rest[0..len])) return 1;
     return len;
 }
 
@@ -108,6 +117,16 @@ test "writeVisible shows a lone 8-bit C1 byte and keeps the same byte inside a c
     // U+0101 (ā) is C4 81, U+0841 is E0 A1 81: their 0x81 continues a character.
     try writeVisible(&out.writer, "fake \x9b2J \x80\x9f ā \xe0\xa1\x81");
     try std.testing.expectEqualStrings("fake \\x9b2J \\x80\\x9f ā \xe0\xa1\x81", out.written());
+}
+
+test "writeVisible shows a lone C1 byte after a character cut off at the end" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    // E2 starts a three-byte character, but the input ends after one more byte, so that 0x82
+    // is lone.
+    try writeVisible(&out.writer, "x\xe2\x82");
+    try std.testing.expectEqualStrings("x\xe2\\x82", out.written());
 }
 
 test "writeVisible shows a trailing C2 lead byte" {

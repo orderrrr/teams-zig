@@ -707,3 +707,11 @@ Approved by the owner on 2026-11-23 as "0.10.1", to follow M7; released as 0.11.
 Not fixed, by the owner's answer: cosmetic rendering limits (marks around `<pre>`, `</codex`, list continuation lines, list start numbers, nested quotes). They go in the CHANGELOG as known limits.
 
 Chunks: 0.11.1.1 link text; 0.11.1.2 attributes in order; 0.11.1.3 link text escapes; 0.11.1.4 lone C1 bytes (display and `send`); 0.11.1.5 version, CHANGELOG with known limits, gate.
+
+## 0.11.1 gate
+
+- **Round 1** (mr-review, STYLE.md and Tiger Style reviews of `62df671..c779e8c`).
+  - mr-review: a `\` in link text now gets a `\` too, so `fake\](…)` can't cancel the escapes and end the link; an emoji's `alt` inside a link goes through the same escapes (it was written with `writeDecoded`). New tests for both, and for a character cut off at the end of the text (its continuation byte shows as `\xNN`).
+  - STYLE 1.6: `controlLenAt` and `characterLenAt` are now `nextControlLen` and `nextControlCharacterLen`, after their one caller.
+  - Tiger Style: `Tag.attribute` loops while text is left and asserts each pass shortens it; it asserts its name holds no `=` or whitespace; `attributeValue` asserts what it returns; `AttributeValue.len_written`, `Control.index` and `nextControl`'s index are `u32`; `nextControl` and `writeVisible` assert the lengths they step by; `nextControlCharacterLen` uses `utf8ValidateSlice`.
+  - To the owner: (a) `send` can't read back link text that `messages` escaped: `[a\]b](url)` goes out as plain text, and `[a [b](url)` links "a [b"; (b) before this pass, a link's target is written without escaping `)`, so a crafted `href` can end the shown target early.

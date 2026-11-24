@@ -150,8 +150,9 @@ const Output = struct {
         }
     }
 
-    /// Writes part of a word. Inside a link, `[`, `]` and `)` get a `\`, so the text can't end
-    /// the link early or fake another one (`[fake](https://fake.example)`).
+    /// Writes part of a word. Inside a link, `[`, `]`, `)` and `\` get a `\`, so the text can't
+    /// end the link early or fake another one (`[fake](https://fake.example)`), and a typed `\`
+    /// can't cancel those escapes.
     fn textWord(output: *Output, word: []const u8) std.Io.Writer.Error!void {
         if (output.markIndex(.link) == null) return writeVisible(output.writer, word);
         var rest = word;
@@ -165,7 +166,7 @@ const Output = struct {
         try writeVisible(output.writer, rest);
     }
 
-    const link_text_escapes = "[])";
+    const link_text_escapes = "[])\\";
 
     /// A decoded entity. `&nbsp;` counts as whitespace; the rest are text.
     fn entity(output: *Output, replacement: []const u8) std.Io.Writer.Error!void {
@@ -348,12 +349,24 @@ const Output = struct {
             const alt = html_tag.attribute("alt") orelse "";
             if (alt.len == 0) return;
             try output.flush();
-            try html.writeDecoded(output.writer, alt);
+            try output.tagOpenImageAlt(alt);
         } else {
             try output.flush();
             try output.writer.writeAll("[image]");
         }
         output.wroteText();
+    }
+
+    /// An emoji's `alt`, decoded, written as text is, so inside a link it is escaped too.
+    fn tagOpenImageAlt(output: *Output, alt: []const u8) std.Io.Writer.Error!void {
+        var reader: html.Reader = .{ .rest = alt };
+        while (reader.next()) |token| switch (token) {
+            .text => |run| try output.textWord(run),
+            // Entities decode to `&`, `<`, `>`, quotes or a space: nothing a link reads.
+            .entity => |replacement| try output.writer.writeAll(replacement),
+            // A value holds no tags; anything that looks like one is dropped.
+            .tag => {},
+        };
     }
 
     /// A code block starts on its own line with a fence; its text follows on the next.
@@ -715,6 +728,17 @@ test "writeHtml nests markers and closes them across a line break" {
 test "writeHtml escapes brackets and parentheses in link text, so it can't fake a link" {
     const spoof = "<a href=\"https://real.example\">fake](https://fake.example) [x</a>";
     try expectMarkdown(spoof, "[fake\\](https://fake.example\\) \\[x](https://real.example)");
+}
+
+test "writeHtml escapes a backslash in link text, so it can't cancel the other escapes" {
+    const spoof = "<a href=\"https://real.example\">fake\\](https://fake.example\\) x</a>";
+    try expectMarkdown(spoof, "[fake\\\\\\](https://fake.example\\\\\\) x](https://real.example)");
+}
+
+test "writeHtml escapes an emoji's alt text inside a link too" {
+    const spoof = "<a href=\"https://real.example\">x" ++
+        "<img itemtype=\"http://schema.skype.com/Emoji\" alt=\"](https://fake.example)\"></a>";
+    try expectMarkdown(spoof, "[x\\](https://fake.example\\)](https://real.example)");
 }
 
 test "writeHtml writes links with their target decoded and visible" {
