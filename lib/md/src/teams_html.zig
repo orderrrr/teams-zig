@@ -1252,15 +1252,15 @@ test "writeMarkdown round-trips through what messages shows" {
 const round_trip_bytes = "ab09 []()<>\\`*_~&\"'#!:/?=.-";
 const round_trip_piece_len_max = 12;
 const round_trip_link_open = "<a href=\"https://z.example/";
-/// The longest HTML the round-trip test builds: the link's start, its address and text with
-/// every byte escaped at most 6 bytes long, and its ends.
+/// Room for the longest HTML the round-trip test builds: the link's start, its address and
+/// text with every byte escaped to at most 6 bytes, and its ends (177 bytes; checked below).
 const round_trip_html_size_max = 256;
 
 comptime {
-    const escaped_max = 6 * round_trip_piece_len_max;
-    const html_len_max = round_trip_link_open.len + escaped_max + "\">".len + escaped_max +
-        "</a>".len;
-    std.debug.assert(html_len_max <= round_trip_html_size_max);
+    const escaped_size_max = 6 * round_trip_piece_len_max;
+    const html_size_max = round_trip_link_open.len + escaped_size_max + "\">".len +
+        escaped_size_max + "</a>".len;
+    std.debug.assert(html_size_max <= round_trip_html_size_max);
 }
 
 /// A random run of 1 to `round_trip_piece_len_max` `round_trip_bytes`, with no space at either
@@ -1298,8 +1298,8 @@ test "a random link messages shows goes back through send to the same address" {
         const path = roundTripPiece(random, &path_buffer);
 
         // Each piece is at most `round_trip_piece_len_max` bytes and `writeEscaped` makes a
-        // byte at most 6 (`&quot;`), so `round_trip_html_size_max` holds the HTML; the
-        // Markdown and the HTML back are no longer than twice that.
+        // byte at most 6 (`&quot;`), so `round_trip_html_size_max` holds the HTML; twice that
+        // is room for the Markdown and the HTML back (at worst 72 and 177 bytes).
         var html_in_buffer: [round_trip_html_size_max]u8 = undefined;
         var html_in: std.Io.Writer = .fixed(&html_in_buffer);
         try html_in.writeAll(round_trip_link_open);
