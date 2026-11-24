@@ -720,7 +720,12 @@ Chunks: 0.11.1.1 link text; 0.11.1.2 attributes in order; 0.11.1.3 link text esc
   - STYLE 4.5: `Tag.attribute` drops an assert that only repeated `attributeValue`'s. `nextControl`'s size comment names the real limits (8 MiB bodies, 256 KiB MCP requests, argv).
   - Tiger Style: `nextControlCharacterLen` states its check positively; `Tag.attribute`'s progress length is `u32`.
 - **Round 3** (the same three reviews of `aed5cf3`).
-  - mr-review (blocker): round 2's unescaped code inside a link let a message fake a link again, since a code span can end early (a run of more than 16 backticks, a look-alike `</codex>`). The exception is gone: code inside a link is escaped like other link text, and a `\` shows doubled there (cosmetic). Tests pin both ways out. The agent's own round-2 change caused it, so it was reverted without asking.
+  - mr-review (blocker): round 2's unescaped code inside a link let a message fake a link again, since a code span can end early (a run of 16 backticks, as long as the capped fence, or a look-alike `</codex>`). The exception is gone: code inside a link is escaped like other link text, and a `\` shows doubled there (cosmetic). Tests pin both ways out. The agent's own round-2 change caused it, so it was reverted without asking.
   - Tiger Style: a comptime assert that every link-text escape byte is ASCII, so a split before one never cuts a character; `Reader.next`'s progress length is `u32` too.
   - STYLE: nothing new (its note on the doc comment is settled by the revert).
   - Deferred, to the owner: a link that closes while inline code is still open writes `](href)` inside the code span, so the link doesn't render (no fake target; old behaviour).
+- **Round 4** (the same three reviews of `9e58afb`).
+  - mr-review (blockers, all within fix 2b: link text can't fake a link): a backtick in link text could open a code span, and a `&lt;` raw HTML, that swallowed the real `](href)` while text after `</a>` supplied a fake one; `messages`' own `[image]` inside a link could become a nested link through a typed reference definition. `link_text_escapes` adds `` ` `` and `<`; entity replacements and `[image]` go through `textWord`. Tests for each. Checked by rendering the output with pandoc (CommonMark): every probe now links to the real target.
+  - Tiger Style: the comment says a run as long as the capped fence (16) ends a code span, not a longer one; the test builds `ticks_16` with `@splat`.
+  - STYLE: nothing new.
+  - Deferred, to the owner (old behaviour): text in a link after a `<br>` gets no block-marker escape, so a `` ``` ``, `>`, `---` or `#` there can break the link or open a code fence that hides the rest of the message.

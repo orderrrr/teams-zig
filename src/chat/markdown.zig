@@ -150,14 +150,14 @@ const Output = struct {
         }
     }
 
-    /// Writes part of a word. Inside a link, `[`, `]`, `)` and `\` get a `\`, so the text can't
-    /// end the link early or fake another one (`[fake](https://fake.example)`), and a typed `\`
-    /// can't cancel those escapes.
+    /// Writes part of a word. Inside a link, each byte of `link_text_escapes` gets a `\`, so the
+    /// text can't end the link early, fake another one (`[fake](https://fake.example)`) or hide
+    /// the real target in a code span or raw HTML.
     fn textWord(output: *Output, word: []const u8) std.Io.Writer.Error!void {
         if (output.markIndex(.link) == null) return writeVisible(output.writer, word);
-        // Code inside a link is escaped too: its span can end early (a run of more backticks
-        // than the fence holds, a look-alike `</codex>`), and the text after it would be link
-        // text. A `\` then shows doubled inside the code, which is only cosmetic.
+        // Code inside a link is escaped too: its span can end early (a run as long as the capped
+        // fence, a look-alike `</codex>`), and the text after it would be link text. A `\` or a
+        // backtick then shows with an extra `\` inside the code, which is only cosmetic.
         var rest = word;
         while (std.mem.indexOfAny(u8, rest, link_text_escapes)) |index| {
             // The split falls before an ASCII byte, so no control character forms across it.
@@ -169,7 +169,9 @@ const Output = struct {
         try writeVisible(output.writer, rest);
     }
 
-    const link_text_escapes = "[])\\";
+    /// Brackets and `)` end or start a link; a backtick opens a code span and `<` raw HTML,
+    /// either of which can swallow the link's real target; `\` could cancel any of them.
+    const link_text_escapes = "[])\\`<";
 
     comptime {
         // `textWord` splits before these bytes; ASCII ones never cut a character in two.
@@ -194,7 +196,8 @@ const Output = struct {
         if (starts_line) {
             if (std.mem.eql(u8, replacement, ">")) try output.writer.writeByte('\\');
         }
-        try output.writer.writeAll(replacement);
+        // Inside a link, `<` gets its `\` here, like typed text.
+        try output.textWord(replacement);
         output.wroteText();
     }
 
@@ -360,7 +363,8 @@ const Output = struct {
             try output.tagOpenImageAlt(alt);
         } else {
             try output.flush();
-            try output.writer.writeAll("[image]");
+            // Through `textWord`, so inside a link its brackets can't make a nested link.
+            try output.textWord("[image]");
         }
         output.wroteText();
     }
@@ -370,8 +374,8 @@ const Output = struct {
         var reader: html.Reader = .{ .rest = alt };
         while (reader.next()) |token| switch (token) {
             .text => |run| try output.textWord(run),
-            // Entities decode to `&`, `<`, `>`, quotes or a space: nothing a link reads.
-            .entity => |replacement| try output.writer.writeAll(replacement),
+            // Entities decode to `&`, `<`, `>`, quotes or a space; inside a link, `<` gets a `\`.
+            .entity => |replacement| try output.textWord(replacement),
             // A value holds no tags; anything that looks like one is dropped.
             .tag => {},
         };
@@ -744,15 +748,33 @@ test "writeHtml escapes a backslash in link text, so it can't cancel the other e
 }
 
 test "writeHtml escapes code inside a link too, since a code span can end early" {
-    // Sixteen backticks, the most a fence holds, end the span; so does a look-alike `</codex>`.
-    const ticks = "````````````````";
-    const long_run = "<a href=\"https://real.example\"><code>x " ++ ticks ++
+    // A run as long as the capped fence (16) ends the span; so does a look-alike `</codex>`.
+    const ticks_16: [16]u8 = @splat('`');
+    const escaped_16 = "\\`\\`\\`\\`" ++ "\\`\\`\\`\\`" ++ "\\`\\`\\`\\`" ++ "\\`\\`\\`\\`";
+    const long_run = "<a href=\"https://real.example\"><code>x " ++ ticks_16 ++
         " ](https://fake.example) [</code></a>";
-    try expectMarkdown(long_run, "[" ++ ticks ++ " x " ++ ticks ++
-        " \\](https://fake.example\\) \\[ " ++ ticks ++ "](https://real.example)");
+    try expectMarkdown(long_run, "[" ++ ticks_16 ++ " x " ++ escaped_16 ++
+        " \\](https://fake.example\\) \\[ " ++ ticks_16 ++ "](https://real.example)");
     const codex = "<a href=\"https://real.example\"><code>x</codex> " ++
         "` ](https://fake.example) [ `</code></a>";
-    try expectMarkdown(codex, "[`x ` \\](https://fake.example\\) \\[ ``](https://real.example)");
+    try expectMarkdown(
+        codex,
+        "[`x \\` \\](https://fake.example\\) \\[ \\``](https://real.example)",
+    );
+}
+
+test "writeHtml escapes backticks, < and its own [image] in link text" {
+    // Each could open a code span, raw HTML or a nested link that swallows the real target.
+    const backtick = "<a href=\"https://real.example\">shown `</a> ` ](https://fake.example)";
+    try expectMarkdown(backtick, "[shown \\`](https://real.example) ` ](https://fake.example)");
+    const html_open = "<a href=\"https://real.example\">shown &lt;x y=\"</a>" ++
+        "\"&gt;](https://fake.example)";
+    try expectMarkdown(
+        html_open,
+        "[shown \\<x y=\"](https://real.example)\">](https://fake.example)",
+    );
+    const image = "<a href=\"https://real.example\">see <img src=\"x\"></a>";
+    try expectMarkdown(image, "[see \\[image\\]](https://real.example)");
 }
 
 test "writeHtml escapes an emoji's alt text inside a link too" {
