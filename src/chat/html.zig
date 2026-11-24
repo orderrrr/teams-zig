@@ -71,7 +71,7 @@ pub const Reader = struct {
 
     pub fn next(reader: *Reader) ?Token {
         if (reader.rest.len == 0) return null;
-        const rest_len_before = reader.rest.len;
+        const rest_len_before: u32 = @intCast(reader.rest.len);
         defer std.debug.assert(reader.rest.len < rest_len_before);
 
         if (reader.rest[0] == '<') {

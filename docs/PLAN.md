@@ -719,3 +719,8 @@ Chunks: 0.11.1.1 link text; 0.11.1.2 attributes in order; 0.11.1.3 link text esc
   - mr-review: inline code inside a link is written with no escapes, since code reads none and a code span binds tighter than the link; round 1's `\` escape had doubled a `\` there. A test pins it. No rule covers this; it fixes the agent's own round-1 change, so it was applied and reported.
   - STYLE 4.5: `Tag.attribute` drops an assert that only repeated `attributeValue`'s. `nextControl`'s size comment names the real limits (8 MiB bodies, 256 KiB MCP requests, argv).
   - Tiger Style: `nextControlCharacterLen` states its check positively; `Tag.attribute`'s progress length is `u32`.
+- **Round 3** (the same three reviews of `aed5cf3`).
+  - mr-review (blocker): round 2's unescaped code inside a link let a message fake a link again, since a code span can end early (a run of more than 16 backticks, a look-alike `</codex>`). The exception is gone: code inside a link is escaped like other link text, and a `\` shows doubled there (cosmetic). Tests pin both ways out. The agent's own round-2 change caused it, so it was reverted without asking.
+  - Tiger Style: a comptime assert that every link-text escape byte is ASCII, so a split before one never cuts a character; `Reader.next`'s progress length is `u32` too.
+  - STYLE: nothing new (its note on the doc comment is settled by the revert).
+  - Deferred, to the owner: a link that closes while inline code is still open writes `](href)` inside the code span, so the link doesn't render (no fake target; old behaviour).

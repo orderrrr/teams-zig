@@ -155,8 +155,9 @@ const Output = struct {
     /// can't cancel those escapes.
     fn textWord(output: *Output, word: []const u8) std.Io.Writer.Error!void {
         if (output.markIndex(.link) == null) return writeVisible(output.writer, word);
-        // Code reads no escapes, and a code span binds tighter than the link around it.
-        if (output.markIndex(.code) != null) return writeVisible(output.writer, word);
+        // Code inside a link is escaped too: its span can end early (a run of more backticks
+        // than the fence holds, a look-alike `</codex>`), and the text after it would be link
+        // text. A `\` then shows doubled inside the code, which is only cosmetic.
         var rest = word;
         while (std.mem.indexOfAny(u8, rest, link_text_escapes)) |index| {
             // The split falls before an ASCII byte, so no control character forms across it.
@@ -169,6 +170,11 @@ const Output = struct {
     }
 
     const link_text_escapes = "[])\\";
+
+    comptime {
+        // `textWord` splits before these bytes; ASCII ones never cut a character in two.
+        for (link_text_escapes) |byte| std.debug.assert(byte < 0x80);
+    }
 
     /// A decoded entity. `&nbsp;` counts as whitespace; the rest are text.
     fn entity(output: *Output, replacement: []const u8) std.Io.Writer.Error!void {
@@ -737,9 +743,16 @@ test "writeHtml escapes a backslash in link text, so it can't cancel the other e
     try expectMarkdown(spoof, "[fake\\\\\\](https://fake.example\\\\\\) x](https://real.example)");
 }
 
-test "writeHtml leaves inline code inside a link unescaped, since code reads no escapes" {
-    const code = "<a href=\"https://real.example\"><code>C:\\dir]</code></a>";
-    try expectMarkdown(code, "[`C:\\dir]`](https://real.example)");
+test "writeHtml escapes code inside a link too, since a code span can end early" {
+    // Sixteen backticks, the most a fence holds, end the span; so does a look-alike `</codex>`.
+    const ticks = "````````````````";
+    const long_run = "<a href=\"https://real.example\"><code>x " ++ ticks ++
+        " ](https://fake.example) [</code></a>";
+    try expectMarkdown(long_run, "[" ++ ticks ++ " x " ++ ticks ++
+        " \\](https://fake.example\\) \\[ " ++ ticks ++ "](https://real.example)");
+    const codex = "<a href=\"https://real.example\"><code>x</codex> " ++
+        "` ](https://fake.example) [ `</code></a>";
+    try expectMarkdown(codex, "[`x ` \\](https://fake.example\\) \\[ ``](https://real.example)");
 }
 
 test "writeHtml escapes an emoji's alt text inside a link too" {
