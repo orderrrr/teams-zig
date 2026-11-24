@@ -525,7 +525,7 @@ fn markerCanClose(line: []const u8, index: u32, marker: MarkerAt) bool {
 }
 
 /// Where a link's text, which `text` opens with `[`, ends: the first `]` with no `\` before
-/// it. Null if none does.
+/// it. Null if none does, or if an unescaped `[` comes first.
 fn nextLinkTextEnd(text: []const u8) ?u32 {
     std.debug.assert(text[0] == '[');
     var index: u32 = 1;
@@ -549,7 +549,7 @@ const LinkTarget = struct {
     len_written: u32,
 
     const Form = union(enum) {
-        /// `(url)`: no spaces, sent as typed.
+        /// `(url)`: no whitespace, sent as typed.
         bare: []const u8,
         /// `(<url>)`, as `messages` writes it: it may hold spaces, and its `\` escapes are
         /// still in it.
@@ -578,8 +578,9 @@ fn nextLinkTarget(text: []const u8) ?LinkTarget {
             '>' => {
                 if (!std.mem.startsWith(u8, text[index + 1 ..], ")")) return null;
                 const pointy = text[1..index];
-                // A space, as `messages` writes one; never a tab or line break.
-                if (std.mem.indexOfAny(u8, pointy, "\t\n\r\x0b\x0c") != null) return null;
+                if (std.mem.indexOfAny(u8, pointy, link_target_whitespace_refused) != null) {
+                    return null;
+                }
                 return .{ .form = .{ .pointy = pointy }, .len_written = index + 2 };
             },
             // An unescaped `<` can't be in an `<…>` address.
@@ -589,6 +590,19 @@ fn nextLinkTarget(text: []const u8) ?LinkTarget {
         }
     }
     return null;
+}
+
+/// Whitespace an `<…>` target can't hold: all but the space. `messages` drops tab, CR and LF
+/// from a target, as browsers drop them from an `href`, so a target holding one wouldn't
+/// round-trip; a space it writes as is.
+const link_target_whitespace_refused = "\t\n\r\x0b\x0c";
+
+comptime {
+    for (std.ascii.whitespace) |byte| {
+        const refused = std.mem.indexOfScalar(u8, link_target_whitespace_refused, byte) != null;
+        std.debug.assert(refused == (byte != ' '));
+    }
+    std.debug.assert(link_target_whitespace_refused.len == std.ascii.whitespace.len - 1);
 }
 
 /// How many bytes a `\` at the start of `text` takes: 2 before punctuation, which it escapes,
@@ -626,11 +640,16 @@ fn nextLinkUrlLen(text: []const u8) ?u32 {
     return null;
 }
 
-/// Web links only, so a typed `javascript:` or local path stays text.
+/// Web links only, so a typed `javascript:` or local path stays text, with something but
+/// spaces after the scheme.
 fn nextLinkAllowed(url: []const u8) bool {
-    if (std.ascii.startsWithIgnoreCase(url, "https://")) return url.len > "https://".len;
-    if (std.ascii.startsWithIgnoreCase(url, "http://")) return url.len > "http://".len;
-    return false;
+    const after_scheme = if (std.ascii.startsWithIgnoreCase(url, "https://"))
+        url["https://".len..]
+    else if (std.ascii.startsWithIgnoreCase(url, "http://"))
+        url["http://".len..]
+    else
+        return false;
+    return std.mem.trim(u8, after_scheme, " ").len > 0;
 }
 
 /// Writes text with `&`, `<`, `>` and `"` as entities.
@@ -762,8 +781,8 @@ test "writeInline reads escapes in link text and an angle-bracket target, as mes
 }
 
 test "writeInline link escapes: odd escapes, an unescaped [ and bare targets" {
-    // A `\` before a letter is itself; a `\` at the end is itself.
-    try expectInline("[a\\qb\\](https://z.example)", "[a\\qb](https://z.example)");
+    // A `\` before a letter is itself, and so is a `\` at the end of the line.
+    try expectInline("[x\\", "[x\\");
     try expectInline("[a\\qb](https://z.example)",
         \\<a href="https://z.example">a\qb</a>
     );
@@ -779,6 +798,8 @@ test "writeInline link escapes: odd escapes, an unescaped [ and bare targets" {
         \\<a href="https://a.example/\_b">x</a>
     );
     try expectInline("[x](<https://a.example/\tb>)", "[x](&lt;https://a.example/\tb&gt;)");
+    // Only spaces after the scheme is no address.
+    try expectInline("[x](<https:// >)", "[x](&lt;https:// &gt;)");
 }
 
 /// HTML through `messages` and back through `send` gives the same HTML.
