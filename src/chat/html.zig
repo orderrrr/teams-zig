@@ -82,7 +82,7 @@ pub const Reader = struct {
         if (reader.rest[0] == '<') {
             // The tag ends where a browser ends it (see `nextTagEnd`). An unterminated tag
             // runs to the end of the content.
-            const close_index = nextTagEnd(reader.rest) orelse reader.rest.len;
+            const close_index: u32 = nextTagEnd(reader.rest) orelse rest_len_before;
             const inside = reader.rest[1..close_index];
             reader.rest = reader.rest[@min(close_index + 1, reader.rest.len)..];
             return .{ .tag = nextTagParse(inside) };
@@ -121,73 +121,116 @@ pub const Reader = struct {
 };
 
 /// Where the tag that `rest` starts ends, as a browser ends it, or null if it doesn't. A start
-/// tag ends at the first `>` outside a quoted value, and a quote opens a value only right after
-/// an attribute's `=` (so `class=it's` and `x=y="` quote nothing). A comment ends at `-->`; an
-/// end tag or any other `<!`/`<?` markup ends at the first `>`.
+/// or end tag ends at the first `>` outside a quoted value, and a quote opens a value only right
+/// after an attribute's `=` (so `class=it's` and `x=y="` quote nothing). A comment ends at
+/// `-->` or `--!>`, or at once as `<!-->` or `<!--->`; other `<!`, `<?` or `</` markup ends at
+/// the first `>`.
 fn nextTagEnd(rest: []const u8) ?u32 {
     std.debug.assert(rest[0] == '<');
     std.debug.assert(rest.len <= std.math.maxInt(u32));
-    if (std.mem.startsWith(u8, rest, "<!--")) {
-        const end = std.mem.indexOfPos(u8, rest, 4, "-->") orelse return null;
-        return @intCast(end + 2);
-    }
-    if (rest.len < 2) return null;
-    switch (rest[1]) {
-        '!', '?', '/' => {
-            const end = std.mem.indexOfScalar(u8, rest, '>') orelse return null;
-            return @intCast(end);
-        },
-        else => {},
-    }
-    return nextTagEndStart(rest);
+    const end = nextTagEndFind(rest);
+    if (end) |index| std.debug.assert(rest[index] == '>');
+    return end;
 }
 
-/// The browser's states for a start tag's attributes, as far as they decide where it ends.
+fn nextTagEndFind(rest: []const u8) ?u32 {
+    if (std.mem.startsWith(u8, rest, "<!--")) return nextTagEndComment(rest);
+    if (rest.len < 2) return null;
+    switch (rest[1]) {
+        '!', '?' => return nextTagEndFirst(rest),
+        '/' => {
+            // An end tag reads attributes as a start tag does; `</` and a non-letter is markup.
+            if (rest.len < 3) return null;
+            if (!std.ascii.isAlphabetic(rest[2])) return nextTagEndFirst(rest);
+            const end = nextTagEndStart(rest[1..]) orelse return null;
+            return end + 1;
+        },
+        else => return nextTagEndStart(rest),
+    }
+}
+
+fn nextTagEndFirst(rest: []const u8) ?u32 {
+    const end = std.mem.indexOfScalar(u8, rest, '>') orelse return null;
+    return @intCast(end);
+}
+
+fn nextTagEndComment(rest: []const u8) ?u32 {
+    std.debug.assert(std.mem.startsWith(u8, rest, "<!--"));
+    if (std.mem.startsWith(u8, rest[4..], ">")) return 4;
+    if (std.mem.startsWith(u8, rest[4..], "->")) return 5;
+    var search: usize = 4;
+    while (std.mem.indexOfPos(u8, rest, search, "--")) |dashes| {
+        const after = rest[dashes + 2 ..];
+        if (std.mem.startsWith(u8, after, ">")) return @intCast(dashes + 2);
+        if (std.mem.startsWith(u8, after, "!>")) return @intCast(dashes + 3);
+        search = dashes + 1;
+    }
+    return null;
+}
+
+/// The browser's states for a tag's attributes, as far as they decide where it ends.
 const AttributeState = enum {
     name,
     between,
     attribute_name,
-    after_attribute_name,
     before_value,
-    quoted,
+    quoted_double,
+    quoted_single,
     unquoted,
 };
 
+/// Where a tag that `rest` starts, at its `<` (or an end tag's `/`), ends.
 fn nextTagEndStart(rest: []const u8) ?u32 {
+    std.debug.assert(rest.len > 0);
+    std.debug.assert(rest.len <= std.math.maxInt(u32));
     var state: AttributeState = .name;
-    var quote: u8 = 0;
     for (rest[1..], 1..) |byte, index| {
-        if (state == .quoted) {
-            if (byte == quote) state = .between;
-            continue;
-        }
-        if (byte == '>') return @intCast(index);
-        const space = std.ascii.isWhitespace(byte);
         state = switch (state) {
-            .name => if (space or byte == '/') .between else .name,
-            .between => if (space or byte == '/') .between else .attribute_name,
-            .attribute_name => switch (byte) {
-                '=' => .before_value,
-                '/' => .between,
-                else => if (space) .after_attribute_name else .attribute_name,
+            .quoted_double => if (byte == '"') .between else .quoted_double,
+            .quoted_single => if (byte == '\'') .between else .quoted_single,
+            else => next: {
+                if (byte == '>') return @intCast(index);
+                break :next nextTagEndState(state, byte);
             },
-            .after_attribute_name => switch (byte) {
-                '=' => .before_value,
-                '/' => .between,
-                else => if (space) .after_attribute_name else .attribute_name,
-            },
-            .before_value => switch (byte) {
-                '"', '\'' => quoted: {
-                    quote = byte;
-                    break :quoted .quoted;
-                },
-                else => if (space) .before_value else .unquoted,
-            },
-            .unquoted => if (space) .between else .unquoted,
-            .quoted => unreachable,
         };
     }
     return null;
+}
+
+/// The state after `byte` outside a quoted value.
+fn nextTagEndState(state: AttributeState, byte: u8) AttributeState {
+    const space = isHtmlWhitespace(byte);
+    return switch (state) {
+        .name => switch (byte) {
+            '/' => .between,
+            else => if (space) .between else .name,
+        },
+        .between => switch (byte) {
+            '/' => .between,
+            else => if (space) .between else .attribute_name,
+        },
+        .attribute_name => switch (byte) {
+            '=' => .before_value,
+            '/' => .between,
+            else => .attribute_name,
+        },
+        .before_value => switch (byte) {
+            '"' => .quoted_double,
+            '\'' => .quoted_single,
+            else => if (space) .before_value else .unquoted,
+        },
+        .unquoted => if (space) .between else .unquoted,
+        // `nextTagEndStart` reads quoted values itself.
+        .quoted_double, .quoted_single => unreachable,
+    };
+}
+
+/// HTML's whitespace: tab, LF, FF, CR and space; not vertical tab.
+fn isHtmlWhitespace(byte: u8) bool {
+    return switch (byte) {
+        '\t', '\n', 0x0c, '\r', ' ' => true,
+        else => false,
+    };
 }
 
 fn nextTagParse(inside: []const u8) Tag {
@@ -337,6 +380,29 @@ test "Reader ends tags where a browser does" {
     var comment: Reader = .{ .rest = "<!-- x=\" > --> fake" };
     _ = comment.next().?.tag;
     try std.testing.expectEqualStrings(" fake", comment.next().?.text);
+}
+
+test "Reader ends comments, end tags and other markup where a browser does" {
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "<!--> fake", " fake" },
+        .{ "<!---> fake", " fake" },
+        .{ "<!-- x --!> fake", " fake" },
+        .{ "</b x=\">\">fake", "fake" },
+        .{ "</span title=\"a>b\">fake", "fake" },
+        .{ "<!DOCTYPE html>fake", "fake" },
+        .{ "<?xml x=\">fake", "fake" },
+        // Vertical tab isn't HTML whitespace, so it starts an unquoted value.
+        .{ "<span x=\x0b\">fake", "fake" },
+    };
+    for (cases) |case| {
+        var reader: Reader = .{ .rest = case[0] };
+        _ = reader.next().?.tag;
+        try std.testing.expectEqualStrings(case[1], reader.next().?.text);
+    }
+    // An unterminated comment runs to the end, so it is the only token.
+    var unterminated: Reader = .{ .rest = "<!-- fake" };
+    _ = unterminated.next().?.tag;
+    try std.testing.expectEqual(null, unterminated.next());
 }
 
 test "nextInValue reads text and entities, and a < as text, since a value holds no tags" {
