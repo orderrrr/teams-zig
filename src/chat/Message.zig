@@ -263,7 +263,7 @@ test "writeText doesn't let a dropped tag join a C1 control back together" {
 
     try message.writeText(&out.writer);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "\xc2\x9b") == null);
-    try std.testing.expectEqualStrings("\\xc2\x9b[2J", out.written());
+    try std.testing.expectEqualStrings("\\xc2\\x9b[2J", out.written());
 }
 
 test "writeText drops carriage returns from plain Text without joining a C1 control" {
@@ -280,5 +280,5 @@ test "writeText drops carriage returns from plain Text without joining a C1 cont
     defer out.deinit();
 
     try message.writeText(&out.writer);
-    try std.testing.expectEqualStrings("fake one\nfake two \\xc2\x9b[2J", out.written());
+    try std.testing.expectEqualStrings("fake one\nfake two \\xc2\\x9b[2J", out.written());
 }

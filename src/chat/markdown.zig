@@ -664,9 +664,9 @@ test "writeHtml trims blank lines and spaces at both ends and at line starts" {
 }
 
 test "writeHtml keeps control bytes escaped where a byte was dropped" {
-    try expectMarkdown("<p>\xc2\r\x9b[2J</p>", "\\xc2 \x9b[2J");
-    try expectMarkdown("<p>\xc2\n\x9b[2J</p>", "\\xc2 \x9b[2J");
-    try expectMarkdown("<p>\xc2<br>\x9b[2J</p>", "\\xc2\n\x9b[2J");
+    try expectMarkdown("<p>\xc2\r\x9b[2J</p>", "\\xc2 \\x9b[2J");
+    try expectMarkdown("<p>\xc2\n\x9b[2J</p>", "\\xc2 \\x9b[2J");
+    try expectMarkdown("<p>\xc2<br>\x9b[2J</p>", "\\xc2\n\\x9b[2J");
     try expectMarkdown("<p>fake\x1b[2J</p>", "fake\\x1b[2J");
 }
 
@@ -819,7 +819,7 @@ test "writeHtml quotes a code block inside a quote" {
 }
 
 test "writeHtml keeps control bytes escaped in code blocks and closes an unclosed one" {
-    try expectMarkdown("<pre>\xc2\r\x9b[2J\x1b</pre>", "```\n\\xc2\x9b[2J\\x1b\n```");
+    try expectMarkdown("<pre>\xc2\r\x9b[2J\x1b</pre>", "```\n\\xc2\\x9b[2J\\x1b\n```");
     try expectMarkdown("<pre>fake", "```\nfake\n```");
 }
 
