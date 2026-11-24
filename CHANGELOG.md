@@ -4,12 +4,13 @@ One entry per milestone. The version lives in `build.zig.zon`.
 
 ## 0.11.1: link text, link spoofing and 8-bit control bytes
 
-- Fixed: in `send`, link text ends at the first `]`. Before, `[x] and [y](https://z.example)` sent a link whose text was "x] and [y".
+- Fixed: in `send`, link text ends at the first `]` with no `\` before it. Before, `[x] and [y](https://z.example)` sent a link whose text was "x] and [y".
+- `send` reads links the way `messages` writes them: a `\` before punctuation in link text, and a target in angle brackets, `[text](<https://…>)`, with its `\` escapes. A link copied from `messages` sends the same link. Targets must still be `http` or `https`.
 - Fixed: `messages` read a link's target from the first `href=` in the tag, even inside another attribute's quoted value, so a message could show a fake target. It now reads the attributes in order.
 - Fixed: in `messages`, nothing in a link's text or target can make it show as a link to a different address. Link text writes `[`, `]`, `)`, `\`, `` ` `` and `<` with a backslash; code inside a link shows as plain text; and the target is written in angle brackets, as `[text](<https://…>)`.
 - Fixed: a lone byte from 0x80 to 0x9F that isn't part of a valid UTF-8 character shows as `\xNN`, as other control characters do, and `send` refuses it. Some terminals obey such a byte as a C1 control.
 - Known limits, not fixed: marks around a code block (`<pre>`), a `</codex` tag, list items that run over more than one line, the start number of a numbered list, and quotes inside quotes can show imperfectly in `messages`.
-- Known limits, by the owner's choice to stop the search after review round 9: when a program renders `messages` text as Markdown, some hand-made HTML can still make a link show a different target from the one a browser follows. Teams may never let a sender produce it. Found and not fixed: an entity in a target that a browser decodes, such as `&#64;` or one without its `;`; an `href` written as `<a/href=…>` or `href = "…"`, which `messages` skips for a later `href`; and text after a line break inside a link.
+- Known limits, by the owner's choice to stop the search after review round 9: when a program renders `messages` text as Markdown, some hand-made HTML can still make a link show a different target from the one a browser follows. Teams may never let a sender produce it. Found and not fixed: an entity in a target that a browser decodes, such as `&#64;` or one without its `;`; an `href` written as `<a/href=…>` or `href = "…"`, which `messages` skips for a later `href`; and text after a line break inside a link: a `` ``` ``, `>`, `---` or `#` there can break the link or hide the rest of the message.
 
 ## 0.11.0 (M8): `teams-zig login` and a release binary
 

@@ -386,25 +386,26 @@ const Inline = struct {
         return code[1 .. code.len - 1];
     }
 
-    /// `[text](url)` with a web address: a link. The text is plain.
+    /// `[text](url)` or `[text](<url>)` with a web address: a link. The text is plain, and in
+    /// it and in an `<…>` address a `\` before punctuation is that punctuation, as `messages`
+    /// writes them, so a link pasted from `messages` sends the same link.
     fn nextLink(state: *Inline) std.Io.Writer.Error!bool {
         const text = state.rest();
         if (text[0] != '[') return false;
-        // The text ends at the first `]`, so `[x] and [y](…)` links only "y".
-        const text_end = std.mem.indexOfScalar(u8, text, ']') orelse return false;
+        // The text ends at the first `]` with no `\` before it, so `[x] and [y](…)` links
+        // only "y".
+        const text_end = nextLinkTextEnd(text) orelse return false;
         if (text_end == 1) return false;
         if (!std.mem.startsWith(u8, text[text_end + 1 ..], "(")) return false;
-        const url_start = text_end + 2;
-        const url_len = nextLinkUrlLen(text[url_start..]) orelse return false;
-        const url = text[url_start..][0..url_len];
-        if (!nextLinkAllowed(url)) return false;
+        const target = nextLinkTarget(text[text_end + 2 ..]) orelse return false;
+        if (!nextLinkAllowed(target.url, target.pointy)) return false;
 
         try state.writer.writeAll("<a href=\"");
-        try writeEscaped(state.writer, url);
+        try writeUnescaped(state.writer, target.url);
         try state.writer.writeAll("\">");
-        try writeEscaped(state.writer, text[1..text_end]);
+        try writeUnescaped(state.writer, text[1..text_end]);
         try state.writer.writeAll("</a>");
-        state.index += @intCast(url_start + url_len + 1);
+        state.index += @intCast(text_end + 2 + target.len_written);
         return true;
     }
 
@@ -516,6 +517,75 @@ fn markerCanClose(line: []const u8, index: u32, marker: MarkerAt) bool {
     return !std.ascii.isAlphanumeric(line[after]);
 }
 
+/// Where a link's text, which `text` opens with `[`, ends: the first `]` with no `\` before
+/// it. Null if none does.
+fn nextLinkTextEnd(text: []const u8) ?u32 {
+    std.debug.assert(text[0] == '[');
+    var index: u32 = 1;
+    while (index < text.len) {
+        switch (text[index]) {
+            ']' => return index,
+            '\\' => index += escapeLen(text[index..]),
+            else => index += 1,
+        }
+    }
+    return null;
+}
+
+/// A link's address, and how many bytes it takes up to and with the `)` that closes the link.
+const LinkTarget = struct {
+    /// As typed: `\` escapes still in it when `pointy`.
+    url: []const u8,
+    /// Written as `<url>`, as `messages` writes it.
+    pointy: bool,
+    len_written: u32,
+};
+
+/// The address at the start of `text`, just after the link's `(`: `<…>` up to the first `>`
+/// with no `\` before it, then `)`; or a bare address up to the `)` that closes the link.
+fn nextLinkTarget(text: []const u8) ?LinkTarget {
+    if (!std.mem.startsWith(u8, text, "<")) {
+        const url_len = nextLinkUrlLen(text) orelse return null;
+        return .{ .url = text[0..url_len], .pointy = false, .len_written = url_len + 1 };
+    }
+    var index: u32 = 1;
+    while (index < text.len) {
+        switch (text[index]) {
+            '>' => {
+                if (!std.mem.startsWith(u8, text[index + 1 ..], ")")) return null;
+                return .{ .url = text[1..index], .pointy = true, .len_written = index + 2 };
+            },
+            // An unescaped `<` can't be in an `<…>` address.
+            '<' => return null,
+            '\\' => index += escapeLen(text[index..]),
+            else => index += 1,
+        }
+    }
+    return null;
+}
+
+/// How many bytes a `\` at the start of `text` takes: 2 before punctuation, which it escapes,
+/// else 1.
+fn escapeLen(text: []const u8) u32 {
+    std.debug.assert(text[0] == '\\');
+    if (text.len < 2) return 1;
+    if (std.ascii.isPunctuation(text[1])) return 2;
+    return 1;
+}
+
+/// Writes `text` with each `\` before punctuation dropped, then as `writeEscaped` does.
+fn writeUnescaped(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
+    var rest = text;
+    while (std.mem.indexOfScalar(u8, rest, '\\')) |index| {
+        try writeEscaped(writer, rest[0..index]);
+        const len = escapeLen(rest[index..]);
+        // An escape writes the punctuation after it; a lone `\` is itself.
+        try writeEscaped(writer, rest[index + len - 1 ..][0..1]);
+        rest = rest[index + len ..];
+    }
+    try writeEscaped(writer, rest);
+}
+
 /// How long the address at the start of `text` is, up to the `)` that closes the link. Brackets
 /// inside it pair up, as in `https://en.wikipedia.org/wiki/Foo_(bar)`. Null if nothing closes it.
 fn nextLinkUrlLen(text: []const u8) ?u32 {
@@ -529,9 +599,12 @@ fn nextLinkUrlLen(text: []const u8) ?u32 {
     return null;
 }
 
-/// Web links only, with no spaces, so a typed `javascript:` or local path stays text.
-fn nextLinkAllowed(url: []const u8) bool {
-    if (std.mem.indexOfAny(u8, url, &std.ascii.whitespace) != null) return false;
+/// Web links only, so a typed `javascript:` or local path stays text. A bare address has no
+/// spaces; an `<…>` one may, as `messages` writes a target with spaces that way.
+fn nextLinkAllowed(url: []const u8, pointy: bool) bool {
+    if (!pointy) {
+        if (std.mem.indexOfAny(u8, url, &std.ascii.whitespace) != null) return false;
+    }
     if (std.ascii.startsWithIgnoreCase(url, "https://")) return url.len > "https://".len;
     if (std.ascii.startsWithIgnoreCase(url, "http://")) return url.len > "http://".len;
     return false;
@@ -650,6 +723,37 @@ test "writeInline ends link text at the first ] and leaves an earlier bracket as
         \\[x] and <a href="https://z.example">y</a>
     );
     try expectInline("[x]y](https://z.example)", "[x]y](https://z.example)");
+}
+
+test "writeInline reads escapes in link text and an angle-bracket target, as messages writes them" {
+    try expectInline("[a\\]b \\[c\\) d\\\\e \\` \\<](https://z.example)",
+        \\<a href="https://z.example">a]b [c) d\e ` &lt;</a>
+    );
+    try expectInline("[x](<https://z.example/a b) \\<c\\> \\\\ \\&d>)",
+        \\<a href="https://z.example/a b) &lt;c&gt; \ &amp;d">x</a>
+    );
+    // Still web links only, and an unclosed `<` or a `>` with no `)` after it is text.
+    try expectInline("[x](<javascript:alert(1)>)", "[x](&lt;javascript:alert(1)&gt;)");
+    try expectInline("[x](<https://z.example)", "[x](&lt;https://z.example)");
+    try expectInline("[x](<https://z.example> y)", "[x](&lt;https://z.example&gt; y)");
+}
+
+/// HTML through `messages` and back through `send` gives the same HTML.
+fn expectHtmlRoundTrip(html_in: []const u8) !void {
+    var shown: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer shown.deinit();
+    try markdown.writeHtml(&shown.writer, html_in);
+
+    var html_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer html_out.deinit();
+    try writeInline(&html_out.writer, shown.written());
+    try std.testing.expectEqualStrings(html_in, html_out.written());
+}
+
+test "a link messages shows goes back through send as the same link" {
+    try expectHtmlRoundTrip("<a href=\"https://z.example\">a]b [c) d\\e ` &lt;</a>");
+    try expectHtmlRoundTrip("<a href=\"https://z.example/a b) &lt;c&gt; \\ &amp;d\">x</a>");
+    try expectHtmlRoundTrip("see <a href=\"https://z.example/?a=1&amp;b=2\">fake</a>");
 }
 
 test "writeInline round-trips through what messages shows" {
