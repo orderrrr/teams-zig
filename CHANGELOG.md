@@ -5,7 +5,7 @@ One entry per milestone. The version lives in `build.zig.zon`.
 ## 0.11.1: link text, link spoofing and 8-bit control bytes
 
 - Fixed: in `send`, link text ends at the first `]` with no `\` before it. Before, `[x] and [y](https://z.example)` sent a link whose text was "x] and [y".
-- `send` reads links the way `messages` writes them: a `\` before punctuation in link text, and a target in angle brackets, `[text](<https://…>)`, with its `\` escapes. A link copied from `messages` sends the same link. Targets must still be `http` or `https`.
+- `send` reads links the way `messages` writes them: a `\` before punctuation in link text, and a target in angle brackets, `[text](<https://…>)`, with its `\` escapes. A link copied from `messages` sends the same link, with its text as plain text: bold or italic inside link text goes out as typed. A `[` with no `\` before it starts another link's text, as in CommonMark. Targets must still be `http` or `https`.
 - Fixed: `messages` read a link's target from the first `href=` in the tag, even inside another attribute's quoted value, so a message could show a fake target. It now reads the attributes in order.
 - Fixed: in `messages`, nothing in a link's text or target can make it show as a link to a different address. Link text writes `[`, `]`, `)`, `\`, `` ` `` and `<` with a backslash; code inside a link shows as plain text; and the target is written in angle brackets, as `[text](<https://…>)`.
 - Fixed: a lone byte from 0x80 to 0x9F that isn't part of a valid UTF-8 character shows as `\xNN`, as other control characters do, and `send` refuses it. Some terminals obey such a byte as a C1 control.
