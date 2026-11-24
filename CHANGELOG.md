@@ -2,7 +2,7 @@
 
 One entry per milestone. The version lives in `build.zig.zon`.
 
-## 0.11.1: link text, link spoofing and 8-bit control bytes
+## 0.12.0: CommonMark links in `send`, link spoofing, 8-bit control bytes, `lib/md`
 
 - `send` reads links as CommonMark does. Brackets in link text pair up, so `[see [1]](https://z.example)` links "see [1]"; `[x] and [y](https://z.example)` links only "y" (before, it sent the text "x] and [y"); a link can't hold a link; a `\` escapes punctuation in link text and in the target; a target may be in angle brackets, `[text](<https://…>)`, as `messages` writes it, may have spaces around it, and may have a title, which is dropped. Link text keeps its bold, italic and code. A link copied from `messages` sends the same link. Targets must still be `http` or `https`.
 - Known limits of `send`'s links: an empty link text, `[](https://…)`, stays text, since a link with no text can't be seen; after a `[` nested more than 32 deep, the rest of the line is text; past 1,280 links on a line, the rest of the line is text; images, `<https://…>` autolinks, raw HTML, entities such as `&amp;`, and `[text][ref]` reference links are not read.

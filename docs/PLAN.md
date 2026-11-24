@@ -696,7 +696,7 @@ M8.1 of the first plan, run on 2026-11-23 with the owner's go-ahead, before M8 c
 
 On 2026-11-24, with the owner's go-ahead in the work session ("you have my permission to run it.. all of this"): pushed `main` (`af5afeb..ffe1d9d`), tagged and pushed `v0.11.0`, ran `zig build release`, and published <https://github.com/orderrrr/teams-zig/releases/tag/v0.11.0> with `teams-zig-0.11.0-aarch64-macos.tar.gz` (631,568 bytes) and `SHA256SUMS`. The first `gh release create` failed with HTTP 408 on the asset upload and left no release behind; one retry succeeded. Check: the README's `curl` steps downloaded both files, `shasum -c` passed, the tar held `teams-zig`, it ran, and `mcp` reported 0.11.0. A `curl` download gets no `com.apple.quarantine` attribute (only `com.apple.provenance`), which settles the plan's open point; a browser download was not tried. **M8 resolved at 0.11.0.**
 
-## 0.11.1: link text, link spoofing and 8-bit C1 bytes (owner-approved fix pass)
+## 0.12.0: link text, link spoofing and 8-bit C1 bytes (owner-approved fix pass; first planned as 0.10.1, then 0.11.1)
 
 Approved by the owner on 2026-11-23 as "0.10.1", to follow M7; released as 0.11.1 after M8. Test-first, on `main`, with its own gate. None of the fixes was done before (checked 2026-11-24).
 
@@ -708,7 +708,7 @@ Not fixed, by the owner's answer: cosmetic rendering limits (marks around `<pre>
 
 Chunks: 0.11.1.1 link text; 0.11.1.2 attributes in order; 0.11.1.3 link text escapes; 0.11.1.4 lone C1 bytes (display and `send`); 0.11.1.5 version, CHANGELOG with known limits, gate.
 
-## 0.11.1 gate
+## 0.12.0 gate
 
 - **Round 1** (mr-review, STYLE.md and Tiger Style reviews of `62df671..c779e8c`).
   - mr-review: a `\` in link text now gets a `\` too, so `fake\](…)` can't cancel the escapes and end the link; an emoji's `alt` inside a link goes through the same escapes (it was written with `writeDecoded`). New tests for both, and for a character cut off at the end of the text (its continuation byte shows as `\xNN`).
