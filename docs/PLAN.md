@@ -715,3 +715,7 @@ Chunks: 0.11.1.1 link text; 0.11.1.2 attributes in order; 0.11.1.3 link text esc
   - STYLE 1.6: `controlLenAt` and `characterLenAt` are now `nextControlLen` and `nextControlCharacterLen`, after their one caller.
   - Tiger Style: `Tag.attribute` loops while text is left and asserts each pass shortens it; it asserts its name holds no `=` or whitespace; `attributeValue` asserts what it returns; `AttributeValue.len_written`, `Control.index` and `nextControl`'s index are `u32`; `nextControl` and `writeVisible` assert the lengths they step by; `nextControlCharacterLen` uses `utf8ValidateSlice`.
   - To the owner: (a) `send` can't read back link text that `messages` escaped: `[a\]b](url)` goes out as plain text, and `[a [b](url)` links "a [b"; (b) before this pass, a link's target is written without escaping `)`, so a crafted `href` can end the shown target early.
+- **Round 2** (the same three reviews of `21aef12`).
+  - mr-review: inline code inside a link is written with no escapes, since code reads none and a code span binds tighter than the link; round 1's `\` escape had doubled a `\` there. A test pins it. No rule covers this; it fixes the agent's own round-1 change, so it was applied and reported.
+  - STYLE 4.5: `Tag.attribute` drops an assert that only repeated `attributeValue`'s. `nextControl`'s size comment names the real limits (8 MiB bodies, 256 KiB MCP requests, argv).
+  - Tiger Style: `nextControlCharacterLen` states its check positively; `Tag.attribute`'s progress length is `u32`.

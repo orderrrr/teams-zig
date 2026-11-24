@@ -32,14 +32,13 @@ pub const Tag = struct {
         std.debug.assert(std.mem.indexOfAny(u8, name, attribute_name_ends) == null);
         var rest = std.mem.trimStart(u8, tag.attributes, &std.ascii.whitespace);
         while (rest.len > 0) {
-            const rest_len_before = rest.len;
+            const rest_len_before: u32 = @intCast(rest.len);
             const name_end = std.mem.indexOfAny(u8, rest, attribute_name_ends) orelse rest.len;
             const attribute_name = rest[0..name_end];
             rest = rest[name_end..];
             // A name with no `=` has no value; whitespace follows it, or the end.
             if (std.mem.startsWith(u8, rest, "=")) {
                 const value = attributeValue(rest[1..]);
-                std.debug.assert(value.len_written <= rest.len - 1);
                 rest = rest[1 + value.len_written ..];
                 if (std.ascii.eqlIgnoreCase(attribute_name, name)) return value.text;
             }

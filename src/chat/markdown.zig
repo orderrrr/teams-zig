@@ -155,6 +155,8 @@ const Output = struct {
     /// can't cancel those escapes.
     fn textWord(output: *Output, word: []const u8) std.Io.Writer.Error!void {
         if (output.markIndex(.link) == null) return writeVisible(output.writer, word);
+        // Code reads no escapes, and a code span binds tighter than the link around it.
+        if (output.markIndex(.code) != null) return writeVisible(output.writer, word);
         var rest = word;
         while (std.mem.indexOfAny(u8, rest, link_text_escapes)) |index| {
             // The split falls before an ASCII byte, so no control character forms across it.
@@ -733,6 +735,11 @@ test "writeHtml escapes brackets and parentheses in link text, so it can't fake 
 test "writeHtml escapes a backslash in link text, so it can't cancel the other escapes" {
     const spoof = "<a href=\"https://real.example\">fake\\](https://fake.example\\) x</a>";
     try expectMarkdown(spoof, "[fake\\\\\\](https://fake.example\\\\\\) x](https://real.example)");
+}
+
+test "writeHtml leaves inline code inside a link unescaped, since code reads no escapes" {
+    const code = "<a href=\"https://real.example\"><code>C:\\dir]</code></a>";
+    try expectMarkdown(code, "[`C:\\dir]`](https://real.example)");
 }
 
 test "writeHtml escapes an emoji's alt text inside a link too" {

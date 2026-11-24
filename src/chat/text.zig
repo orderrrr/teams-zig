@@ -31,7 +31,8 @@ pub const Control = struct {
 /// The first control character in `bytes`, or null if there is none. It steps over whole UTF-8
 /// characters, so a byte that continues a valid character is never a control on its own.
 pub fn nextControl(bytes: []const u8) ?Control {
-    // Message bodies are at most a few MiB, so a u32 index reaches every byte.
+    // Inputs are at most `Client.body_size_max` (8 MiB, message bodies), `Server.request_size_max`
+    // (256 KiB) or argv (`send` text), so a u32 index reaches every byte.
     std.debug.assert(bytes.len <= std.math.maxInt(u32));
     var index: u32 = 0;
     while (index < bytes.len) {
@@ -72,8 +73,8 @@ fn nextControlCharacterLen(rest: []const u8) u8 {
     std.debug.assert(rest.len > 0);
     const len = std.unicode.utf8ByteSequenceLength(rest[0]) catch return 1;
     if (len > rest.len) return 1;
-    if (!std.unicode.utf8ValidateSlice(rest[0..len])) return 1;
-    return len;
+    if (std.unicode.utf8ValidateSlice(rest[0..len])) return len;
+    return 1;
 }
 
 fn isVisible(byte: u8) bool {
