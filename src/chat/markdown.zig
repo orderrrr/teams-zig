@@ -138,17 +138,34 @@ const Output = struct {
             if (escape_index) |index| {
                 // The split falls before an ASCII marker byte, so no control character forms
                 // across it.
-                try writeVisible(output.writer, word[0..index]);
+                try output.textWord(word[0..index]);
                 try output.writer.writeByte('\\');
-                try writeVisible(output.writer, word[index..]);
+                try output.textWord(word[index..]);
             } else {
-                try writeVisible(output.writer, word);
+                try output.textWord(word);
             }
             output.wroteText();
             // A word followed by whitespace owes a space.
             output.space_pending = words.index < run.len;
         }
     }
+
+    /// Writes part of a word. Inside a link, `[`, `]` and `)` get a `\`, so the text can't end
+    /// the link early or fake another one (`[fake](https://fake.example)`).
+    fn textWord(output: *Output, word: []const u8) std.Io.Writer.Error!void {
+        if (output.markIndex(.link) == null) return writeVisible(output.writer, word);
+        var rest = word;
+        while (std.mem.indexOfAny(u8, rest, link_text_escapes)) |index| {
+            // The split falls before an ASCII byte, so no control character forms across it.
+            try writeVisible(output.writer, rest[0..index]);
+            try output.writer.writeByte('\\');
+            try output.writer.writeByte(rest[index]);
+            rest = rest[index + 1 ..];
+        }
+        try writeVisible(output.writer, rest);
+    }
+
+    const link_text_escapes = "[])";
 
     /// A decoded entity. `&nbsp;` counts as whitespace; the rest are text.
     fn entity(output: *Output, replacement: []const u8) std.Io.Writer.Error!void {
@@ -693,6 +710,11 @@ test "writeHtml nests markers and closes them across a line break" {
     try expectMarkdown("<i><b>fake</b></i>", "_**fake**_");
     try expectMarkdown("<b>fake one<br>fake two</b>", "**fake one**\n**fake two**");
     try expectMarkdown("<b>fake <i>never closed", "**fake _never closed_**");
+}
+
+test "writeHtml escapes brackets and parentheses in link text, so it can't fake a link" {
+    const spoof = "<a href=\"https://real.example\">fake](https://fake.example) [x</a>";
+    try expectMarkdown(spoof, "[fake\\](https://fake.example\\) \\[x](https://real.example)");
 }
 
 test "writeHtml writes links with their target decoded and visible" {

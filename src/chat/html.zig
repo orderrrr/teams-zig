@@ -114,13 +114,13 @@ fn parseTag(inside: []const u8) Tag {
     };
 }
 
-/// The value at the start of `rest`: quoted with `"` or `'`, or up to the next space.
 /// An attribute's value, and how many bytes it takes as written, quotes included.
 const AttributeValue = struct {
     text: []const u8,
     len_written: usize,
 };
 
+/// The value at the start of `rest`: quoted with `"` or `'`, or up to the next space.
 fn attributeValue(rest: []const u8) AttributeValue {
     if (rest.len == 0) return .{ .text = rest, .len_written = 0 };
     switch (rest[0]) {
