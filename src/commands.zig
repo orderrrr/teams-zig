@@ -3,7 +3,6 @@ const Io = std.Io;
 const teams = @import("teams");
 const chat = teams.chat;
 const md = @import("md");
-const writeVisible = md.writeVisible;
 const Seen = @import("Seen.zig");
 const short_time = @import("short_time.zig");
 const core_foundation = teams.macos.core_foundation;
@@ -265,9 +264,9 @@ pub const Command = union(enum) {
 
                 started_at.store(requests_idle, .release);
 
-                try writeVisible(stdout, user.name);
+                try md.writeVisible(stdout, user.name);
                 try stdout.writeAll(" <");
-                try writeVisible(stdout, user.upn);
+                try md.writeVisible(stdout, user.upn);
                 try stdout.writeAll(">\n");
             },
             .send => |send| try runSend(client, cache, clock, stdout, started_at, &send),
@@ -618,7 +617,7 @@ fn printMessagesAfter(
         if (message_id <= mark) continue;
 
         try stdout.writeByte('[');
-        try writeVisible(stdout, name);
+        try md.writeVisible(stdout, name);
         try stdout.writeAll("] ");
         try printMessage(stdout, clock, message);
     }
@@ -824,12 +823,12 @@ fn printChat(
     const last_message_at = conversation.last_message_at orelse "-";
     var time_buffer: [short_time.width_max]u8 = undefined;
     const time = clock.shortTime(&time_buffer, last_message_at) orelse last_message_at;
-    try writeVisible(stdout, time);
+    try md.writeVisible(stdout, time);
     try stdout.splatByteAll(' ', short_time.width_max -| time.len);
     try stdout.print("  {t:<7}  ", .{conversation.kind});
-    try writeVisible(stdout, chatName(conversation, other_name) orelse "(no topic)");
+    try md.writeVisible(stdout, chatName(conversation, other_name) orelse "(no topic)");
     try stdout.writeAll("  ");
-    try writeVisible(stdout, conversation.id);
+    try md.writeVisible(stdout, conversation.id);
     try stdout.writeByte('\n');
 }
 
@@ -955,10 +954,10 @@ fn printMessage(
 ) Io.Writer.Error!void {
     const sender = message.sender_name orelse message.sender orelse "(unknown sender)";
     var time_buffer: [short_time.width_max]u8 = undefined;
-    try writeVisible(stdout, clock.shortTime(&time_buffer, message.arrived_at) orelse
+    try md.writeVisible(stdout, clock.shortTime(&time_buffer, message.arrived_at) orelse
         message.arrived_at);
     try stdout.writeAll("  ");
-    try writeVisible(stdout, sender);
+    try md.writeVisible(stdout, sender);
     try stdout.writeAll(": ");
 
     if (message.deleted_at_ms != null) {
@@ -967,7 +966,7 @@ fn printMessage(
         try message.writeText(stdout);
     } else {
         try stdout.writeByte('[');
-        try writeVisible(stdout, message.message_type);
+        try md.writeVisible(stdout, message.message_type);
         try stdout.writeByte(']');
     }
     try stdout.writeByte('\n');

@@ -10,13 +10,9 @@ pub const writeMarkdownAsHtml = teams_html.writeMarkdown;
 pub const writeHtmlAsMarkdown = markdown.writeHtml;
 pub const writeVisible = text.writeVisible;
 pub const nextControl = text.nextControl;
-pub const Control = text.Control;
 pub const link_count_max = teams_html.link_count_max;
 pub const link_shortest = teams_html.link_shortest;
 
 test {
-    _ = @import("html.zig");
-    _ = markdown;
-    _ = teams_html;
-    _ = text;
+    @import("std").testing.refAllDecls(@This());
 }

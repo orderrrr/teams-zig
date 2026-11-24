@@ -15,7 +15,7 @@ pub fn build(b: *std.Build) void {
     });
     teams.addImport("md", md);
     linkMacos(b, teams, target);
-    const exe = addExe(b, teams, md, target, optimize);
+    const exe = addExe(b, .{ .teams = teams, .md = md }, target, optimize);
     b.installArtifact(exe);
 
     const run_command = b.addRunArtifact(exe);
@@ -60,7 +60,8 @@ pub fn build(b: *std.Build) void {
         .patchable_function_entry = 0,
     });
     linkMacos(b, release_teams, release_target);
-    const release_exe = addExe(b, release_teams, release_md, release_target, .ReleaseSafe);
+    const release_imports: ExeImports = .{ .teams = release_teams, .md = release_md };
+    const release_exe = addExe(b, release_imports, release_target, .ReleaseSafe);
     // Named teams-zig, as users run it; the release's tar file name carries the target.
     const install_release = b.addInstallArtifact(release_exe, .{
         .dest_dir = .{ .override = .{ .custom = "release" } },
@@ -84,15 +85,40 @@ fn addMd(
 ) *std.Build.Module {
     return b.createModule(.{
         .root_source_file = b.path("lib/md/src/root.zig"),
+        .imports = &.{},
         .target = target,
         .optimize = optimize,
+        .link_libc = null,
+        .link_libcpp = null,
+        .single_threaded = null,
+        .strip = null,
+        .unwind_tables = null,
+        .dwarf_format = null,
+        .code_model = .default,
+        .stack_protector = null,
+        .stack_check = null,
+        .sanitize_c = null,
+        .sanitize_thread = null,
+        .fuzz = null,
+        .valgrind = null,
+        .pic = null,
+        .red_zone = null,
+        .omit_frame_pointer = null,
+        .error_tracing = null,
+        .no_builtin = null,
+        .patchable_function_entry = 0,
     });
 }
 
-fn addExe(
-    b: *std.Build,
+/// The modules the executable imports, by name, so they can't swap.
+const ExeImports = struct {
     teams: *std.Build.Module,
     md: *std.Build.Module,
+};
+
+fn addExe(
+    b: *std.Build,
+    imports: ExeImports,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
 ) *std.Build.Step.Compile {
@@ -103,8 +129,8 @@ fn addExe(
             .target = target,
             .optimize = optimize,
             .imports = &.{
-                .{ .name = "teams", .module = teams },
-                .{ .name = "md", .module = md },
+                .{ .name = "teams", .module = imports.teams },
+                .{ .name = "md", .module = imports.md },
             },
         }),
     });

@@ -6,8 +6,28 @@ pub fn build(b: *std.Build) void {
 
     const md = b.addModule("md", .{
         .root_source_file = b.path("src/root.zig"),
+        .imports = &.{},
         .target = target,
         .optimize = optimize,
+        .link_libc = null,
+        .link_libcpp = null,
+        .single_threaded = null,
+        .strip = null,
+        .unwind_tables = null,
+        .dwarf_format = null,
+        .code_model = .default,
+        .stack_protector = null,
+        .stack_check = null,
+        .sanitize_c = null,
+        .sanitize_thread = null,
+        .fuzz = null,
+        .valgrind = null,
+        .pic = null,
+        .red_zone = null,
+        .omit_frame_pointer = null,
+        .error_tracing = null,
+        .no_builtin = null,
+        .patchable_function_entry = 0,
     });
 
     const run_tests = b.addRunArtifact(b.addTest(.{ .root_module = md }));
