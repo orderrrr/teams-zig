@@ -1254,13 +1254,13 @@ const round_trip_piece_len_max = 12;
 const round_trip_link_open = "<a href=\"https://z.example/";
 /// Room for the longest HTML the round-trip test builds: the link's start, its address and
 /// text with every byte escaped to at most 6 bytes, and its ends (177 bytes; checked below).
-const round_trip_html_size_max = 256;
+const round_trip_html_buffer_size = 256;
 
 comptime {
     const escaped_size_max = 6 * round_trip_piece_len_max;
     const html_size_max = round_trip_link_open.len + escaped_size_max + "\">".len +
         escaped_size_max + "</a>".len;
-    std.debug.assert(html_size_max <= round_trip_html_size_max);
+    std.debug.assert(html_size_max <= round_trip_html_buffer_size);
 }
 
 /// A random run of 1 to `round_trip_piece_len_max` `round_trip_bytes`, with no space at either
@@ -1298,9 +1298,9 @@ test "a random link messages shows goes back through send to the same address" {
         const path = roundTripPiece(random, &path_buffer);
 
         // Each piece is at most `round_trip_piece_len_max` bytes and `writeEscaped` makes a
-        // byte at most 6 (`&quot;`), so `round_trip_html_size_max` holds the HTML; twice that
+        // byte at most 6 (`&quot;`), so `round_trip_html_buffer_size` holds the HTML; twice that
         // is room for the Markdown and the HTML back (at worst 72 and 177 bytes).
-        var html_in_buffer: [round_trip_html_size_max]u8 = undefined;
+        var html_in_buffer: [round_trip_html_buffer_size]u8 = undefined;
         var html_in: std.Io.Writer = .fixed(&html_in_buffer);
         try html_in.writeAll(round_trip_link_open);
         try writeEscaped(&html_in, path);
@@ -1310,11 +1310,11 @@ test "a random link messages shows goes back through send to the same address" {
         try writeEscaped(&html_in, text);
         try html_in.writeAll("</a>");
 
-        var shown_buffer: [2 * round_trip_html_size_max]u8 = undefined;
+        var shown_buffer: [2 * round_trip_html_buffer_size]u8 = undefined;
         var shown: std.Io.Writer = .fixed(&shown_buffer);
         try markdown.writeHtml(&shown, html_in.buffered());
 
-        var html_out_buffer: [2 * round_trip_html_size_max]u8 = undefined;
+        var html_out_buffer: [2 * round_trip_html_buffer_size]u8 = undefined;
         var html_out: std.Io.Writer = .fixed(&html_out_buffer);
         try writeInline(&html_out, shown.buffered());
 
