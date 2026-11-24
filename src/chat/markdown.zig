@@ -321,9 +321,23 @@ const Output = struct {
         if (!output.marks_written.contains(mark)) return;
         output.marks_written.remove(mark);
         if (mark != .link) return output.writeMarker(mark, .closing);
-        try output.writer.writeAll("](");
-        try html.writeDecoded(output.writer, output.link_href);
-        try output.writer.writeByte(')');
+        try output.writer.writeAll("](<");
+        try output.closeMarkLinkTarget();
+        try output.writer.writeAll(">)");
+    }
+
+    /// The link's target, decoded, inside `<…>`: there only `<`, `>`, `\` and line breaks
+    /// matter, so those get a `\` or, for tab, CR and LF, are dropped, as browsers drop them.
+    /// Nothing in the target can then end it early or make the link invalid (so that a typed
+    /// `[text]: …` line elsewhere could supply a fake target).
+    fn closeMarkLinkTarget(output: *Output) std.Io.Writer.Error!void {
+        var reader: html.Reader = .{ .rest = output.link_href };
+        while (reader.next()) |token| switch (token) {
+            .text => |run| try writeLinkTarget(output.writer, run),
+            .entity => |replacement| try writeLinkTarget(output.writer, replacement),
+            // A value holds no tags; anything that looks like one is dropped.
+            .tag => {},
+        };
     }
 
     /// Where `mark` is in `marks_open`, or null if it isn't open.
@@ -599,6 +613,25 @@ const Output = struct {
     }
 };
 
+/// Writes part of a link's target: `<`, `>` and `\` get a `\`; tab, CR and LF are dropped.
+/// Every split falls at an ASCII byte and each piece is written on its own, so no control
+/// character forms across a dropped byte.
+fn writeLinkTarget(writer: *std.Io.Writer, target: []const u8) std.Io.Writer.Error!void {
+    var rest = target;
+    while (std.mem.indexOfAny(u8, rest, "<>\\\t\r\n")) |index| {
+        try writeVisible(writer, rest[0..index]);
+        switch (rest[index]) {
+            '\t', '\r', '\n' => {},
+            else => {
+                try writer.writeByte('\\');
+                try writer.writeByte(rest[index]);
+            },
+        }
+        rest = rest[index + 1 ..];
+    }
+    try writeVisible(writer, rest);
+}
+
 /// Where a `\` goes so that `word`, starting a line, reads as text rather than a Markdown block
 /// marker; null if it can't read as one. Catches quotes (`>`), fences (`` ``` ``, `~~~`),
 /// headings, bullets, rules and underlines (a word of one repeated `#`, `-`, `*`, `+`, `_` or
@@ -754,12 +787,15 @@ test "writeHtml nests markers and closes them across a line break" {
 
 test "writeHtml escapes brackets and parentheses in link text, so it can't fake a link" {
     const spoof = "<a href=\"https://real.example\">fake](https://fake.example) [x</a>";
-    try expectMarkdown(spoof, "[fake\\](https://fake.example\\) \\[x](https://real.example)");
+    try expectMarkdown(spoof, "[fake\\](https://fake.example\\) \\[x](<https://real.example>)");
 }
 
 test "writeHtml escapes a backslash in link text, so it can't cancel the other escapes" {
     const spoof = "<a href=\"https://real.example\">fake\\](https://fake.example\\) x</a>";
-    try expectMarkdown(spoof, "[fake\\\\\\](https://fake.example\\\\\\) x](https://real.example)");
+    try expectMarkdown(
+        spoof,
+        "[fake\\\\\\](https://fake.example\\\\\\) x](<https://real.example>)",
+    );
 }
 
 test "writeHtml writes code inside a link as escaped text, with no code span to break out of" {
@@ -770,14 +806,14 @@ test "writeHtml writes code inside a link as escaped text, with no code span to 
         " ](https://fake.example) [</code></a>";
     try expectMarkdown(
         long_run,
-        "[x " ++ escaped_16 ++ " \\](https://fake.example\\) \\[](https://real.example)",
+        "[x " ++ escaped_16 ++ " \\](https://fake.example\\) \\[](<https://real.example>)",
     );
     const codex = "<a href=\"https://real.example\"><code>x</codex> ` y</code></a> " ++
         "` ](https://fake.example)";
-    try expectMarkdown(codex, "[x \\` y](https://real.example) ` ](https://fake.example)");
+    try expectMarkdown(codex, "[x \\` y](<https://real.example>) ` ](https://fake.example)");
     const attribute = "<a href=\"https://real.example\"><code>x<span title=\"</code\">` y" ++
         "</code></a> ` ](https://fake.example)";
-    try expectMarkdown(attribute, "[x\\` y](https://real.example) ` ](https://fake.example)");
+    try expectMarkdown(attribute, "[x\\` y](<https://real.example>) ` ](https://fake.example)");
 }
 
 test "writeHtml ends code before a link opens, so no code span overlaps the link" {
@@ -789,11 +825,11 @@ test "writeHtml ends code before a link opens, so no code span overlaps the link
     // fake target.
     try expectMarkdown(
         ended_early,
-        "`q `` [click](https://real.example) ` ](https://fake.example)",
+        "`q `` [click](<https://real.example>) ` ](https://fake.example)",
     );
     const around = "[<code>c<a href=\"https://real.example\">x</a> z</code>]" ++
         "(https://fake.example)";
-    try expectMarkdown(around, "[`c`[x](https://real.example) z](https://fake.example)");
+    try expectMarkdown(around, "[`c`[x](<https://real.example>) z](https://fake.example)");
 }
 
 test "writeHtml writes a code block inside a link as escaped text, with no fence" {
@@ -801,34 +837,60 @@ test "writeHtml writes a code block inside a link as escaped text, with no fence
         "[click](https://fake.example)\n</pre></a>";
     try expectMarkdown(
         fenced,
-        "[click \\`\\`\\` \\[click\\](https://fake.example\\)](https://real.example)",
+        "[click \\`\\`\\` \\[click\\](https://fake.example\\)](<https://real.example>)",
     );
 }
 
 test "writeHtml escapes backticks, < and its own [image] in link text" {
     // Each could open a code span, raw HTML or a nested link that swallows the real target.
     const backtick = "<a href=\"https://real.example\">shown `</a> ` ](https://fake.example)";
-    try expectMarkdown(backtick, "[shown \\`](https://real.example) ` ](https://fake.example)");
+    try expectMarkdown(backtick, "[shown \\`](<https://real.example>) ` ](https://fake.example)");
     const html_open = "<a href=\"https://real.example\">shown &lt;x y=\"</a>" ++
         "\"&gt;](https://fake.example)";
     try expectMarkdown(
         html_open,
-        "[shown \\<x y=\"](https://real.example)\">](https://fake.example)",
+        "[shown \\<x y=\"](<https://real.example>)\">](https://fake.example)",
     );
     const image = "<a href=\"https://real.example\">see <img src=\"x\"></a>";
-    try expectMarkdown(image, "[see \\[image\\]](https://real.example)");
+    try expectMarkdown(image, "[see \\[image\\]](<https://real.example>)");
 }
 
 test "writeHtml escapes an emoji's alt text inside a link too" {
     const spoof = "<a href=\"https://real.example\">x" ++
         "<img itemtype=\"http://schema.skype.com/Emoji\" alt=\"](https://fake.example)\"></a>";
-    try expectMarkdown(spoof, "[x\\](https://fake.example\\)](https://real.example)");
+    try expectMarkdown(spoof, "[x\\](https://fake.example\\)](<https://real.example>)");
+}
+
+test "writeHtml writes a link's target in angle brackets, so nothing in it can change the link" {
+    // A space, `&nbsp;` or a line break would make a bare target invalid, so a typed
+    // `[click]: …` line could supply a fake one; a `)` would end it early.
+    const fake_definition = "<p>[click]: https://fake.example</p>";
+    try expectMarkdown(
+        "<p><a href=\"https://real.example/a b\">click</a></p>" ++ fake_definition,
+        "[click](<https://real.example/a b>)\n[click]: https://fake.example",
+    );
+    try expectMarkdown(
+        "<p><a href=\"https://real.example/a&nbsp;b\">click</a></p>" ++ fake_definition,
+        "[click](<https://real.example/a b>)\n[click]: https://fake.example",
+    );
+    try expectMarkdown(
+        "<p><a href=\"https://real.example/a\r\n\tb\">click</a></p>" ++ fake_definition,
+        "[click](<https://real.example/ab>)\n[click]: https://fake.example",
+    );
+    try expectMarkdown(
+        "<a href=\"https://real.example/a) [x](https://fake.example\">click</a>",
+        "[click](<https://real.example/a) [x](https://fake.example>)",
+    );
+    try expectMarkdown(
+        "<a href=\"https://real.example/&lt;a&gt;\\b\">click</a>",
+        "[click](<https://real.example/\\<a\\>\\\\b>)",
+    );
 }
 
 test "writeHtml writes links with their target decoded and visible" {
     const link = "see <a href=\"https://x/?a=1&amp;b=2\">fake</a>";
-    try expectMarkdown(link, "see [fake](https://x/?a=1&b=2)");
-    try expectMarkdown("<a href=\"https://x/\x1b[2J\">fake</a>", "[fake](https://x/\\x1b[2J)");
+    try expectMarkdown(link, "see [fake](<https://x/?a=1&b=2>)");
+    try expectMarkdown("<a href=\"https://x/\x1b[2J\">fake</a>", "[fake](<https://x/\\x1b[2J>)");
     try expectMarkdown("<a href=\"https://x/\"></a>fake", "fake");
 }
 

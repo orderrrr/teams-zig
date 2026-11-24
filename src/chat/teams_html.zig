@@ -655,8 +655,9 @@ test "writeInline ends link text at the first ] and leaves an earlier bracket as
 test "writeInline round-trips through what messages shows" {
     try expectInlineRoundTrip("**fake** _one_ ~~two~~ `three`", "**fake** _one_ ~~two~~ `three`");
     try expectInlineRoundTrip("*one*", "_one_");
+    // `messages` writes the target in angle brackets (see `markdown.zig`).
     const link = "[fake](https://example.invalid/x)";
-    try expectInlineRoundTrip(link, link);
+    try expectInlineRoundTrip(link, "[fake](<https://example.invalid/x>)");
     try expectInlineRoundTrip("a < b & c > d", "a < b & c > d");
 }
 
@@ -670,6 +671,11 @@ fn expectMarkdown(text: []const u8, expected_html: []const u8) !void {
 
 /// Writes `text` as HTML, renders it back as `messages` would, and expects `text` again.
 fn expectRoundTrip(text: []const u8) !void {
+    try expectRoundTripShown(text, text);
+}
+
+/// Writes `text` as HTML, renders it back as `messages` would, and expects `shown`.
+fn expectRoundTripShown(text: []const u8, shown: []const u8) !void {
     var html: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html.deinit();
     try writeMarkdown(&html.writer, text);
@@ -677,7 +683,7 @@ fn expectRoundTrip(text: []const u8) !void {
     var back: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer back.deinit();
     try markdown.writeHtml(&back.writer, html.written());
-    try std.testing.expectEqualStrings(text, back.written());
+    try std.testing.expectEqualStrings(shown, back.written());
 }
 
 test "writeMarkdown writes paragraphs, line breaks and blank lines" {
@@ -740,5 +746,8 @@ test "writeMarkdown round-trips through what messages shows" {
     try expectRoundTrip("> fake quote\n> fake more\n\nafter");
     try expectRoundTrip("```\nfake  code\n  <x>\n```\nafter");
     try expectRoundTrip("\\# not a heading");
-    try expectRoundTrip("[fake](https://example.invalid/) & `code`");
+    try expectRoundTripShown(
+        "[fake](https://example.invalid/) & `code`",
+        "[fake](<https://example.invalid/>) & `code`",
+    );
 }
