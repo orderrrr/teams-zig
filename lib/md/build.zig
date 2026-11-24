@@ -30,7 +30,18 @@ pub fn build(b: *std.Build) void {
         .patchable_function_entry = 0,
     });
 
-    const run_tests = b.addRunArtifact(b.addTest(.{ .root_module = md }));
+    const tests = b.addTest(.{
+        .name = "test",
+        .root_module = md,
+        .max_rss = 0,
+        .filters = &.{},
+        .test_runner = null,
+        .use_llvm = null,
+        .use_lld = null,
+        .zig_lib_dir = null,
+        .emit_object = false,
+    });
+    const run_tests = b.addRunArtifact(tests);
     const test_step = b.step("test", "Run the md tests");
     test_step.dependOn(&run_tests.step);
 }

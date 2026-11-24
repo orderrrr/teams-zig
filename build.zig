@@ -8,12 +8,12 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = null });
 
     const md = addMd(b, target, optimize);
-    const teams = b.addModule("teams", .{
+    const teams = b.addModule("teams", moduleOptions(.{
         .root_source_file = b.path("src/root.zig"),
+        .imports = &.{.{ .name = "md", .module = md }},
         .target = target,
         .optimize = optimize,
-    });
-    teams.addImport("md", md);
+    }));
     linkMacos(b, teams, target);
     const exe = addExe(b, .{ .teams = teams, .md = md }, target, optimize);
     b.installArtifact(exe);
@@ -24,44 +24,26 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run teams-zig");
     run_step.dependOn(&run_command.step);
 
-    const run_md_tests = b.addRunArtifact(b.addTest(.{ .root_module = md }));
-    const run_teams_tests = b.addRunArtifact(b.addTest(.{ .root_module = teams }));
-    const run_exe_tests = b.addRunArtifact(b.addTest(.{ .root_module = exe.root_module }));
     const test_step = b.step("test", "Run tests");
-    test_step.dependOn(&run_md_tests.step);
-    test_step.dependOn(&run_teams_tests.step);
-    test_step.dependOn(&run_exe_tests.step);
+    test_step.dependOn(&addTestRun(b, md).step);
+    test_step.dependOn(&addTestRun(b, teams).step);
+    test_step.dependOn(&addTestRun(b, exe.root_module).step);
 
     const release_target = b.resolveTargetQuery(release_target_query);
     const release_md = addMd(b, release_target, .ReleaseSafe);
-    const release_teams = b.createModule(.{
+    const release_teams = b.createModule(moduleOptions(.{
         .root_source_file = b.path("src/root.zig"),
         .imports = &.{.{ .name = "md", .module = release_md }},
         .target = release_target,
         .optimize = .ReleaseSafe,
-        .link_libc = null,
-        .link_libcpp = null,
-        .single_threaded = null,
-        .strip = null,
-        .unwind_tables = null,
-        .dwarf_format = null,
-        .code_model = .default,
-        .stack_protector = null,
-        .stack_check = null,
-        .sanitize_c = null,
-        .sanitize_thread = null,
-        .fuzz = null,
-        .valgrind = null,
-        .pic = null,
-        .red_zone = null,
-        .omit_frame_pointer = null,
-        .error_tracing = null,
-        .no_builtin = null,
-        .patchable_function_entry = 0,
-    });
+    }));
     linkMacos(b, release_teams, release_target);
-    const release_imports: ExeImports = .{ .teams = release_teams, .md = release_md };
-    const release_exe = addExe(b, release_imports, release_target, .ReleaseSafe);
+    const release_exe = addExe(
+        b,
+        .{ .teams = release_teams, .md = release_md },
+        release_target,
+        .ReleaseSafe,
+    );
     // Named teams-zig, as users run it; the release's tar file name carries the target.
     const install_release = b.addInstallArtifact(release_exe, .{
         .dest_dir = .{ .override = .{ .custom = "release" } },
@@ -76,18 +58,21 @@ pub fn build(b: *std.Build) void {
     release_step.dependOn(&install_release.step);
 }
 
-/// The Markdown library in `lib/md`, imported by path: it is part of this repo, not a package
-/// dependency.
-fn addMd(
-    b: *std.Build,
+/// What differs between this build's modules; every other module option is passed as its
+/// default, spelled out, so that no default of a later Zig changes a module unseen.
+const ModuleWanted = struct {
+    root_source_file: std.Build.LazyPath,
+    imports: []const std.Build.Module.Import,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
-) *std.Build.Module {
-    return b.createModule(.{
-        .root_source_file = b.path("lib/md/src/root.zig"),
-        .imports = &.{},
-        .target = target,
-        .optimize = optimize,
+};
+
+fn moduleOptions(wanted: ModuleWanted) std.Build.Module.CreateOptions {
+    return .{
+        .root_source_file = wanted.root_source_file,
+        .imports = wanted.imports,
+        .target = wanted.target,
+        .optimize = wanted.optimize,
         .link_libc = null,
         .link_libcpp = null,
         .single_threaded = null,
@@ -107,7 +92,38 @@ fn addMd(
         .error_tracing = null,
         .no_builtin = null,
         .patchable_function_entry = 0,
+    };
+}
+
+/// A run of `module`'s tests, with every test option spelled out.
+fn addTestRun(b: *std.Build, module: *std.Build.Module) *std.Build.Step.Run {
+    const tests = b.addTest(.{
+        .name = "test",
+        .root_module = module,
+        .max_rss = 0,
+        .filters = &.{},
+        .test_runner = null,
+        .use_llvm = null,
+        .use_lld = null,
+        .zig_lib_dir = null,
+        .emit_object = false,
     });
+    return b.addRunArtifact(tests);
+}
+
+/// The Markdown library in `lib/md`, imported by path: it is part of this repo, not a package
+/// dependency.
+fn addMd(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Module {
+    return b.createModule(moduleOptions(.{
+        .root_source_file = b.path("lib/md/src/root.zig"),
+        .imports = &.{},
+        .target = target,
+        .optimize = optimize,
+    }));
 }
 
 /// The modules the executable imports, by name, so they can't swap.
@@ -124,15 +140,22 @@ fn addExe(
 ) *std.Build.Step.Compile {
     const exe = b.addExecutable(.{
         .name = "teams-zig",
-        .root_module = b.createModule(.{
+        .root_module = b.createModule(moduleOptions(.{
             .root_source_file = b.path("src/main.zig"),
-            .target = target,
-            .optimize = optimize,
             .imports = &.{
                 .{ .name = "teams", .module = imports.teams },
                 .{ .name = "md", .module = imports.md },
             },
-        }),
+            .target = target,
+            .optimize = optimize,
+        })),
+        .version = null,
+        .linkage = null,
+        .max_rss = 0,
+        .use_llvm = null,
+        .use_lld = null,
+        .zig_lib_dir = null,
+        .win32_manifest = null,
     });
     // The MCP server's `serverInfo` names this version.
     const build_options = b.addOptions();

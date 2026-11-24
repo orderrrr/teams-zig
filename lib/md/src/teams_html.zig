@@ -1251,6 +1251,17 @@ test "writeMarkdown round-trips through what messages shows" {
 /// `messages` drops those from an address, so it would not come back the same.
 const round_trip_bytes = "ab09 []()<>\\`*_~&\"'#!:/?=.-";
 const round_trip_piece_len_max = 12;
+const round_trip_link_open = "<a href=\"https://z.example/";
+/// The longest HTML the round-trip test builds: the link's start, its address and text with
+/// every byte escaped at most 6 bytes long, and its ends.
+const round_trip_html_size_max = 256;
+
+comptime {
+    const escaped_max = 6 * round_trip_piece_len_max;
+    const html_len_max = round_trip_link_open.len + escaped_max + "\">".len + escaped_max +
+        "</a>".len;
+    std.debug.assert(html_len_max <= round_trip_html_size_max);
+}
 
 /// A random run of 1 to `round_trip_piece_len_max` `round_trip_bytes`, with no space at either
 /// end and no two spaces together, as `messages` collapses those.
@@ -1272,6 +1283,7 @@ fn roundTripPiece(random: std.Random, buffer: *[round_trip_piece_len_max]u8) []c
     std.debug.assert(piece.len >= 1);
     std.debug.assert(piece[0] != ' ');
     std.debug.assert(piece[piece.len - 1] != ' ');
+    std.debug.assert(std.mem.indexOf(u8, piece, "  ") == null);
     return piece;
 }
 
@@ -1285,23 +1297,24 @@ test "a random link messages shows goes back through send to the same address" {
         const text = roundTripPiece(random, &text_buffer);
         const path = roundTripPiece(random, &path_buffer);
 
-        // Each piece is at most 12 bytes and `writeEscaped` makes a byte at most 6, so the
-        // HTML is under 200 bytes; Markdown and HTML back stay under twice that.
-        var html_in_buffer: [256]u8 = undefined;
+        // Each piece is at most `round_trip_piece_len_max` bytes and `writeEscaped` makes a
+        // byte at most 6 (`&quot;`), so `round_trip_html_size_max` holds the HTML; the
+        // Markdown and the HTML back are no longer than twice that.
+        var html_in_buffer: [round_trip_html_size_max]u8 = undefined;
         var html_in: std.Io.Writer = .fixed(&html_in_buffer);
-        try html_in.writeAll("<a href=\"https://z.example/");
+        try html_in.writeAll(round_trip_link_open);
         try writeEscaped(&html_in, path);
         try html_in.writeAll("\">");
         // What `send` must write for the link's start: the same address.
-        const link_start_len = html_in.buffered().len;
+        const link_start_len: u32 = @intCast(html_in.buffered().len);
         try writeEscaped(&html_in, text);
         try html_in.writeAll("</a>");
 
-        var shown_buffer: [512]u8 = undefined;
+        var shown_buffer: [2 * round_trip_html_size_max]u8 = undefined;
         var shown: std.Io.Writer = .fixed(&shown_buffer);
         try markdown.writeHtml(&shown, html_in.buffered());
 
-        var html_out_buffer: [1024]u8 = undefined;
+        var html_out_buffer: [2 * round_trip_html_size_max]u8 = undefined;
         var html_out: std.Io.Writer = .fixed(&html_out_buffer);
         try writeInline(&html_out, shown.buffered());
 
