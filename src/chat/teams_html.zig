@@ -390,8 +390,10 @@ const Inline = struct {
     fn nextLink(state: *Inline) std.Io.Writer.Error!bool {
         const text = state.rest();
         if (text[0] != '[') return false;
-        const text_end = std.mem.indexOf(u8, text, "](") orelse return false;
+        // The text ends at the first `]`, so `[x] and [y](…)` links only "y".
+        const text_end = std.mem.indexOfScalar(u8, text, ']') orelse return false;
         if (text_end == 1) return false;
+        if (!std.mem.startsWith(u8, text[text_end + 1 ..], "(")) return false;
         const url_start = text_end + 2;
         const url_len = nextLinkUrlLen(text[url_start..]) orelse return false;
         const url = text[url_start..][0..url_len];
@@ -641,6 +643,13 @@ test "writeInline writes web links and leaves others as text" {
     );
     const unclosed = "[fake](https://example.invalid/(open";
     try expectInline(unclosed, unclosed);
+}
+
+test "writeInline ends link text at the first ] and leaves an earlier bracket as text" {
+    try expectInline("[x] and [y](https://z.example)",
+        \\[x] and <a href="https://z.example">y</a>
+    );
+    try expectInline("[x]y](https://z.example)", "[x]y](https://z.example)");
 }
 
 test "writeInline round-trips through what messages shows" {
