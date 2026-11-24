@@ -593,8 +593,8 @@ fn nextLinkTarget(text: []const u8) ?LinkTarget {
 }
 
 /// Whitespace an `<…>` target can't hold: all but the space. `messages` drops tab, CR and LF
-/// from a target, as browsers drop them from an `href`, so a target holding one wouldn't
-/// round-trip; a space it writes as is.
+/// from a target, as browsers drop them from an `href`, and shows a vertical tab or form feed
+/// as `\xNN`, so it never writes a target holding one of these; a space it writes as is.
 const link_target_whitespace_refused = "\t\n\r\x0b\x0c";
 
 comptime {
@@ -640,8 +640,8 @@ fn nextLinkUrlLen(text: []const u8) ?u32 {
     return null;
 }
 
-/// Web links only, so a typed `javascript:` or local path stays text, with something but
-/// spaces after the scheme.
+/// Web links only, so a typed `javascript:` or local path stays text. Something but spaces
+/// must follow the scheme, since `https:// ` alone is no address.
 fn nextLinkAllowed(url: []const u8) bool {
     const after_scheme = if (std.ascii.startsWithIgnoreCase(url, "https://"))
         url["https://".len..]
