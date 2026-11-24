@@ -227,6 +227,11 @@ const Output = struct {
         }
         if (tagMark(html_tag)) |mark| {
             if (html_tag.closing) return output.closeMark(mark);
+            // No code span may overlap a link: code open around it would hide the link's real
+            // `](href)`, or close inside it with a raw backtick.
+            if (mark == .link) {
+                if (output.markIndex(.code) != null) try output.closeMark(.code);
+            }
             return output.tagMarkOpen(html_tag, mark, after);
         }
         if (html_tag.closing) return output.tagClose(html_tag);
@@ -234,7 +239,12 @@ const Output = struct {
     }
 
     fn tagOpen(output: *Output, html_tag: *const html.Tag) std.Io.Writer.Error!void {
-        if (html_tag.is("pre")) return output.tagOpenCodeBlock();
+        if (html_tag.is("pre")) {
+            // Inside a link, a code block is plain escaped text: its fence could end early and
+            // turn the link's `](href)` into a fence's info string.
+            if (output.markIndex(.link) != null) return;
+            return output.tagOpenCodeBlock();
+        }
         if (html_tag.is("br")) return output.tagOpenLineBreak();
         if (html_tag.is("img")) return output.tagOpenImage(html_tag);
         if (headingLevel(html_tag)) |level| {
@@ -283,8 +293,8 @@ const Output = struct {
     fn tagMarkOpen(output: *Output, html_tag: *const html.Tag, mark: Mark, after: []const u8) void {
         if (output.markIndex(mark) != null) return;
         // Inside a link, code is written as escaped text with no span: a span can end early
-        // (a run as long as its fence, a look-alike `</codex>`), and what follows it would be
-        // unescaped, free to fake the link's target.
+        // (a run as long as the capped fence (16), a look-alike `</codex>`), and what follows
+        // it would be unescaped, free to fake the link's target.
         if (mark == .code) {
             if (output.markIndex(.link) != null) return;
         }
@@ -751,8 +761,7 @@ test "writeHtml escapes a backslash in link text, so it can't cancel the other e
 }
 
 test "writeHtml writes code inside a link as escaped text, with no code span to break out of" {
-    // A code span can end early (a run as long as its fence, a look-alike `</codex>`), and what
-    // follows it would be unescaped; so inside a link there is no span at all.
+    // Each way a code span can end early, tried inside a link (see `tagMarkOpen`).
     const ticks_16: [16]u8 = @splat('`');
     const escaped_16 = "\\`\\`\\`\\`" ++ "\\`\\`\\`\\`" ++ "\\`\\`\\`\\`" ++ "\\`\\`\\`\\`";
     const long_run = "<a href=\"https://real.example\"><code>x " ++ ticks_16 ++
@@ -767,6 +776,31 @@ test "writeHtml writes code inside a link as escaped text, with no code span to 
     const attribute = "<a href=\"https://real.example\"><code>x<span title=\"</code\">` y" ++
         "</code></a> ` ](https://fake.example)";
     try expectMarkdown(attribute, "[x\\` y](https://real.example) ` ](https://fake.example)");
+}
+
+test "writeHtml ends code before a link opens, so no code span overlaps the link" {
+    // Code ended early outside the link, then closed inside it, would write a raw backtick
+    // there; code around the link would hide its real `](href)`.
+    const ended_early = "<code>q</codex> ` <a href=\"https://real.example\">click</code></a> " ++
+        "` ](https://fake.example)";
+    // The look-alike still breaks the code's own span (a known limit), but no link points at the
+    // fake target.
+    try expectMarkdown(
+        ended_early,
+        "`q `` [click](https://real.example) ` ](https://fake.example)",
+    );
+    const around = "[<code>c<a href=\"https://real.example\">x</a> z</code>]" ++
+        "(https://fake.example)";
+    try expectMarkdown(around, "[`c`[x](https://real.example) z](https://fake.example)");
+}
+
+test "writeHtml writes a code block inside a link as escaped text, with no fence" {
+    const fenced = "<a href=\"https://real.example\">click<pre>\n```\n" ++
+        "[click](https://fake.example)\n</pre></a>";
+    try expectMarkdown(
+        fenced,
+        "[click \\`\\`\\` \\[click\\](https://fake.example\\)](https://real.example)",
+    );
 }
 
 test "writeHtml escapes backticks, < and its own [image] in link text" {
