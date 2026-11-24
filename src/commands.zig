@@ -61,6 +61,12 @@ pub const unread_read_count_limit = 10;
 /// since escaping makes the HTML longer than the text.
 pub const send_text_size_max = 16 * 1024;
 
+comptime {
+    // `send` finds every link even in a message made only of the shortest ones.
+    const teams_html = chat.teams_html;
+    std.debug.assert(teams_html.link_count_max * teams_html.link_size_min >= send_text_size_max);
+}
+
 /// The longest `watch` waits after throttling or a failure before trying again.
 const watch_backoff_seconds_max = 300;
 
