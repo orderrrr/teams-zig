@@ -229,9 +229,7 @@ const Output = struct {
             if (html_tag.closing) return output.closeMark(mark);
             // No code span may overlap a link: code open around it would hide the link's real
             // `](href)`, or close inside it with a raw backtick.
-            if (mark == .link) {
-                if (output.markIndex(.code) != null) try output.closeMark(.code);
-            }
+            if (mark == .link) try output.closeMark(.code);
             return output.tagMarkOpen(html_tag, mark, after);
         }
         if (html_tag.closing) return output.tagClose(html_tag);
@@ -298,6 +296,8 @@ const Output = struct {
         if (mark == .code) {
             if (output.markIndex(.link) != null) return;
         }
+        // `tag` closes code before a link opens, so no code span overlaps a link.
+        if (mark == .link) std.debug.assert(output.markIndex(.code) == null);
         std.debug.assert(output.marks_open_count < mark_count);
         output.marks_open[output.marks_open_count] = mark;
         output.marks_open_count += 1;
@@ -396,6 +396,8 @@ const Output = struct {
 
     /// A code block starts on its own line with a fence; its text follows on the next.
     fn tagOpenCodeBlock(output: *Output) std.Io.Writer.Error!void {
+        // `tagOpen` writes a `<pre>` inside a link as text, so no fence opens inside one.
+        std.debug.assert(output.markIndex(.link) == null);
         try output.endLine();
         try output.flush();
         try output.writer.writeAll("```\n");
