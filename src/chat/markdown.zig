@@ -130,8 +130,8 @@ const Output = struct {
     fn text(output: *Output, run: []const u8) std.Io.Writer.Error!void {
         std.debug.assert(run.len > 0);
         if (output.code_block != null) return output.textCode(run);
-        if (std.mem.indexOfScalar(u8, html_whitespace, run[0]) != null) output.space_pending = true;
-        var words = std.mem.tokenizeAny(u8, run, html_whitespace);
+        if (std.mem.indexOfScalar(u8, html.whitespace, run[0]) != null) output.space_pending = true;
+        var words = std.mem.tokenizeAny(u8, run, html.whitespace);
         while (words.next()) |word| {
             const escape_index = if (output.startsLine()) textEscapeIndex(word) else null;
             try output.flush();
@@ -713,9 +713,6 @@ const quote_depth_limit = 8;
 
 /// Deeper lists are shown at this depth.
 const list_depth_limit = 8;
-
-/// What HTML collapses as whitespace, with `\r` among it so carriage returns are dropped.
-const html_whitespace = " \t\n\r\x0c";
 
 fn expectMarkdown(content: []const u8, expected: []const u8) !void {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);

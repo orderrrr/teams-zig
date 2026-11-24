@@ -11,6 +11,10 @@ pub const Token = union(enum) {
     tag: Tag,
 };
 
+/// HTML's whitespace: tab, LF, FF, CR and space; not vertical tab, which `std.ascii` counts.
+/// Text collapses it, so a carriage return goes with it.
+pub const whitespace = " \t\n\r\x0c";
+
 pub const Tag = struct {
     /// As written; compare with `is`.
     name: []const u8,
@@ -29,7 +33,7 @@ pub const Tag = struct {
     pub fn attribute(tag: *const Tag, name: []const u8) ?[]const u8 {
         std.debug.assert(name.len > 0);
         std.debug.assert(std.mem.indexOfAny(u8, name, attribute_name_ends) == null);
-        var rest = std.mem.trimStart(u8, tag.attributes, &std.ascii.whitespace);
+        var rest = std.mem.trimStart(u8, tag.attributes, whitespace);
         while (rest.len > 0) {
             const rest_len_before: u32 = @intCast(rest.len);
             const name_end = std.mem.indexOfAny(u8, rest, attribute_name_ends) orelse rest.len;
@@ -41,14 +45,14 @@ pub const Tag = struct {
                 rest = rest[1 + value.len_written ..];
                 if (std.ascii.eqlIgnoreCase(attribute_name, name)) return value.text;
             }
-            rest = std.mem.trimStart(u8, rest, &std.ascii.whitespace);
+            rest = std.mem.trimStart(u8, rest, whitespace);
             // Every pass reads a name or an `=`, so the loop ends.
             std.debug.assert(rest.len < rest_len_before);
         }
         return null;
     }
 
-    const attribute_name_ends = "=" ++ std.ascii.whitespace;
+    const attribute_name_ends = "=" ++ whitespace;
 };
 
 /// The common entities Teams writes, and what they stand for. Numeric entities other than `&#39;`
@@ -82,9 +86,13 @@ pub const Reader = struct {
         if (reader.rest[0] == '<') {
             // The tag ends where a browser ends it (see `nextTagEnd`). An unterminated tag
             // runs to the end of the content.
-            const close_index: u32 = nextTagEnd(reader.rest) orelse rest_len_before;
-            const inside = reader.rest[1..close_index];
-            reader.rest = reader.rest[@min(close_index + 1, reader.rest.len)..];
+            const end = nextTagEnd(reader.rest) orelse {
+                const inside = reader.rest[1..];
+                reader.rest = reader.rest[reader.rest.len..];
+                return .{ .tag = nextTagParse(inside) };
+            };
+            const inside = reader.rest[1..end];
+            reader.rest = reader.rest[end + 1 ..];
             return .{ .tag = nextTagParse(inside) };
         }
         return switch (reader.nextText("<&")) {
@@ -128,25 +136,24 @@ pub const Reader = struct {
 fn nextTagEnd(rest: []const u8) ?u32 {
     std.debug.assert(rest[0] == '<');
     std.debug.assert(rest.len <= std.math.maxInt(u32));
-    const end = nextTagEndFind(rest);
+    const end: ?u32 = find: {
+        if (std.mem.startsWith(u8, rest, "<!--")) break :find nextTagEndComment(rest);
+        if (rest.len < 2) break :find null;
+        switch (rest[1]) {
+            '!', '?' => break :find nextTagEndFirst(rest),
+            '/' => {
+                // An end tag reads attributes as a start tag does; `</` and a non-letter is
+                // markup.
+                if (rest.len < 3) break :find null;
+                if (!std.ascii.isAlphabetic(rest[2])) break :find nextTagEndFirst(rest);
+                const end_tag_end = nextTagEndStart(rest[1..]) orelse break :find null;
+                break :find end_tag_end + 1;
+            },
+            else => break :find nextTagEndStart(rest),
+        }
+    };
     if (end) |index| std.debug.assert(rest[index] == '>');
     return end;
-}
-
-fn nextTagEndFind(rest: []const u8) ?u32 {
-    if (std.mem.startsWith(u8, rest, "<!--")) return nextTagEndComment(rest);
-    if (rest.len < 2) return null;
-    switch (rest[1]) {
-        '!', '?' => return nextTagEndFirst(rest),
-        '/' => {
-            // An end tag reads attributes as a start tag does; `</` and a non-letter is markup.
-            if (rest.len < 3) return null;
-            if (!std.ascii.isAlphabetic(rest[2])) return nextTagEndFirst(rest);
-            const end = nextTagEndStart(rest[1..]) orelse return null;
-            return end + 1;
-        },
-        else => return nextTagEndStart(rest),
-    }
 }
 
 fn nextTagEndFirst(rest: []const u8) ?u32 {
@@ -156,14 +163,18 @@ fn nextTagEndFirst(rest: []const u8) ?u32 {
 
 fn nextTagEndComment(rest: []const u8) ?u32 {
     std.debug.assert(std.mem.startsWith(u8, rest, "<!--"));
+    // `<!-->` and `<!--->` are empty comments that a browser closes at once.
     if (std.mem.startsWith(u8, rest[4..], ">")) return 4;
     if (std.mem.startsWith(u8, rest[4..], "->")) return 5;
-    var search: usize = 4;
+    var search: u32 = 4;
     while (std.mem.indexOfPos(u8, rest, search, "--")) |dashes| {
+        std.debug.assert(dashes >= search);
         const after = rest[dashes + 2 ..];
         if (std.mem.startsWith(u8, after, ">")) return @intCast(dashes + 2);
         if (std.mem.startsWith(u8, after, "!>")) return @intCast(dashes + 3);
-        search = dashes + 1;
+        // One past, not two: in `--->` the `--` that ends the comment overlaps this one.
+        search = @intCast(dashes + 1);
+        std.debug.assert(search < rest.len);
     }
     return null;
 }
@@ -181,7 +192,10 @@ const AttributeState = enum {
 
 /// Where a tag that `rest` starts, at its `<` (or an end tag's `/`), ends.
 fn nextTagEndStart(rest: []const u8) ?u32 {
-    std.debug.assert(rest.len > 0);
+    switch (rest[0]) {
+        '<', '/' => {},
+        else => unreachable,
+    }
     std.debug.assert(rest.len <= std.math.maxInt(u32));
     var state: AttributeState = .name;
     for (rest[1..], 1..) |byte, index| {
@@ -190,7 +204,7 @@ fn nextTagEndStart(rest: []const u8) ?u32 {
             .quoted_single => if (byte == '\'') .between else .quoted_single,
             else => next: {
                 if (byte == '>') return @intCast(index);
-                break :next nextTagEndState(state, byte);
+                break :next nextTagEndStartState(state, byte);
             },
         };
     }
@@ -198,8 +212,8 @@ fn nextTagEndStart(rest: []const u8) ?u32 {
 }
 
 /// The state after `byte` outside a quoted value.
-fn nextTagEndState(state: AttributeState, byte: u8) AttributeState {
-    const space = isHtmlWhitespace(byte);
+fn nextTagEndStartState(state: AttributeState, byte: u8) AttributeState {
+    const space = std.mem.indexOfScalar(u8, whitespace, byte) != null;
     return switch (state) {
         .name => switch (byte) {
             '/' => .between,
@@ -222,14 +236,6 @@ fn nextTagEndState(state: AttributeState, byte: u8) AttributeState {
         .unquoted => if (space) .between else .unquoted,
         // `nextTagEndStart` reads quoted values itself.
         .quoted_double, .quoted_single => unreachable,
-    };
-}
-
-/// HTML's whitespace: tab, LF, FF, CR and space; not vertical tab.
-fn isHtmlWhitespace(byte: u8) bool {
-    return switch (byte) {
-        '\t', '\n', 0x0c, '\r', ' ' => true,
-        else => false,
     };
 }
 
@@ -271,7 +277,7 @@ fn attributeValueRead(rest: []const u8) AttributeValue {
             return .{ .text = rest[1..][0..end], .len_written = @intCast(end + 2) };
         },
         else => {
-            const end = std.mem.indexOfAny(u8, rest, &std.ascii.whitespace) orelse rest.len;
+            const end = std.mem.indexOfAny(u8, rest, whitespace) orelse rest.len;
             return .{ .text = rest[0..end], .len_written = @intCast(end) };
         },
     }
@@ -346,6 +352,12 @@ test "Tag.attribute reads quoted and bare values, ignoring case and look-alike n
     try std.testing.expectEqual(null, tag.attribute("href"));
 }
 
+test "Tag.attribute keeps a vertical tab in a value, since HTML doesn't count it as whitespace" {
+    var reader: Reader = .{ .rest = "<img alt=x\x0by src=z>" };
+    const tag = reader.next().?.tag;
+    try std.testing.expectEqualStrings("x\x0by", tag.attribute("alt").?);
+}
+
 test "Tag.attribute never reads a name inside another attribute's quoted value" {
     var reader: Reader = .{
         .rest =
@@ -391,6 +403,8 @@ test "Reader ends comments, end tags and other markup where a browser does" {
         .{ "</span title=\"a>b\">fake", "fake" },
         .{ "<!DOCTYPE html>fake", "fake" },
         .{ "<?xml x=\">fake", "fake" },
+        // `</` and a non-letter is markup that ends at the first `>`.
+        .{ "</1 x=\">\">fake", "\">fake" },
         // Vertical tab isn't HTML whitespace, so it starts an unquoted value.
         .{ "<span x=\x0b\">fake", "fake" },
     };

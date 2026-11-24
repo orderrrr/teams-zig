@@ -755,3 +755,7 @@ Chunks: 0.11.1.1 link text; 0.11.1.2 attributes in order; 0.11.1.3 link text esc
   - STYLE 3.4/3.5/5.2: the quote byte is no longer a sentinel beside the state (`quoted_double`, `quoted_single`), and the duplicate "after attribute name" state is gone.
   - Tiger Style: no compound conditions in the states; the tag end stays `u32` at its call; `nextTagEnd` asserts its result is a `>` and `nextTagEndStart` its preconditions.
   - Deferred (old behaviour, not made worse): a `<` that starts no tag (`a < b`, `<3`) is read as a tag and hides text; Teams sends a typed `<` as `&lt;`.
+- **Round 11** (the same three reviews of `b73f24c`). The reviewer's differential test against parse5 (40,000 inputs) and a 2,000,000-input crash fuzz found no regression or crash.
+  - mr-review: HTML whitespace is one constant, `html.whitespace`, used by the tag end, `Tag.attribute`, attribute values and text collapse; so a vertical tab in an emoji's `alt` no longer cuts it short. A test pins `</1 …>`, which ends at the first `>`. Deferred (old behaviour): CDATA inside `<svg>` or `<math>`, and a `</` at the very end, which is dropped.
+  - STYLE 1.6: `nextTagEndFind` is folded back into `nextTagEnd` as a labeled block, so its callees keep their names; `nextTagEndState` is `nextTagEndStartState`; `isHtmlWhitespace` is gone (finding above).
+  - Tiger Style: `Reader.next` branches on found or not found, so no count is used as an index; the comment search is `u32` with progress asserts and says why it steps by one; `nextTagEndStart` asserts it starts at a `<` or `/`.
