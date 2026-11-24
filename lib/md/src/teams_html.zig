@@ -1245,3 +1245,58 @@ test "writeMarkdown round-trips through what messages shows" {
         "[fake](<https://example.invalid/>) & `code`",
     );
 }
+
+/// Bytes the round-trip test builds link text and addresses from: letters and every byte that
+/// means something to Markdown or HTML.
+const round_trip_bytes = "ab09 []()<>\\`*_~&\"'#!:/?=.-";
+
+/// A random run of 1 to 12 `round_trip_bytes`, with no space at either end and no two spaces
+/// together, as `messages` collapses those.
+fn roundTripPiece(random: std.Random, buffer: *[12]u8) []const u8 {
+    const len = random.intRangeAtMost(u8, 1, buffer.len);
+    for (buffer[0..len], 0..) |*byte, index| {
+        var picked = round_trip_bytes[random.uintLessThan(u8, round_trip_bytes.len)];
+        const at_end = index == 0 or index + 1 == len;
+        if (picked == ' ') {
+            if (at_end or buffer[index - 1] == ' ') picked = 'a';
+        }
+        byte.* = picked;
+    }
+    return buffer[0..len];
+}
+
+test "a random link messages shows goes back through send to the same address" {
+    // Seeded, so every run checks the same 10,000 links.
+    var prng: std.Random.DefaultPrng = .init(0x6d64_726f_756e_6474);
+    const random = prng.random();
+    var text_buffer: [12]u8 = undefined;
+    var path_buffer: [12]u8 = undefined;
+    for (0..10_000) |_| {
+        const text = roundTripPiece(random, &text_buffer);
+        const path = roundTripPiece(random, &path_buffer);
+
+        var html_in: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer html_in.deinit();
+        try html_in.writer.writeAll("<a href=\"https://z.example/");
+        try writeEscaped(&html_in.writer, path);
+        try html_in.writer.writeAll("\">");
+        try writeEscaped(&html_in.writer, text);
+        try html_in.writer.writeAll("</a>");
+
+        var shown: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer shown.deinit();
+        try markdown.writeHtml(&shown.writer, html_in.written());
+        var html_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer html_out.deinit();
+        try writeInline(&html_out.writer, shown.written());
+
+        var expected: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer expected.deinit();
+        try expected.writer.writeAll("<a href=\"https://z.example/");
+        try writeEscaped(&expected.writer, path);
+        try expected.writer.writeAll("\">");
+        // The text may come back with marks for its `*`, `_` and `~`; the address may not change.
+        try std.testing.expect(std.mem.startsWith(u8, html_out.written(), expected.written()));
+        try std.testing.expectEqual(1, std.mem.count(u8, html_out.written(), "<a href="));
+    }
+}
