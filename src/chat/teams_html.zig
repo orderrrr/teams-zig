@@ -409,17 +409,25 @@ const Inline = struct {
         std.debug.assert(link.close < link.end);
         std.debug.assert(state.line[link.end - 1] == ')');
 
-        try state.writer.writeAll("<a href=\"");
-        try nextLinkWriteUnescaped(state.writer, link.url(state.line));
-        try state.writer.writeAll("\">");
         // A link can't hold a link, so the text is read with no links.
         var text_state: Inline = .{
             .writer = state.writer,
             .line = state.line[link.open + 1 .. link.close],
             .links = &.{},
         };
-        try text_state.writeAll();
-        try state.writer.writeAll("</a>");
+        if (link.kept) {
+            try state.writer.writeAll("<a href=\"");
+            try nextLinkWriteUnescaped(state.writer, link.url(state.line));
+            try state.writer.writeAll("\">");
+            try text_state.writeAll();
+            try state.writer.writeAll("</a>");
+        } else {
+            // A link `send` won't make is text; its target, as CommonMark reads it, holds no
+            // markup, so a backtick there opens no code.
+            try state.writer.writeAll("[");
+            try text_state.writeAll();
+            try writeEscaped(state.writer, state.line[link.close..link.end]);
+        }
         state.index = link.end;
         std.debug.assert(state.index <= state.line.len);
         return true;
@@ -533,41 +541,49 @@ fn markerCanClose(line: []const u8, index: u32, marker: MarkerAt) bool {
     return !std.ascii.isAlphanumeric(line[after]);
 }
 
-/// The most links found on a line; past it, a link is text. `send` takes at most 16 KiB, and
-/// the shortest web link, `[x](http://a)`, takes 13 bytes, so this covers any message
-/// (`commands.zig` asserts it).
+/// The most links found on a line; past it, the rest of the line is text. `send` takes at most
+/// 16 KiB and the shortest web link, `link_shortest`, takes 13 bytes, so this finds every link
+/// `send` makes in any message of web links (`commands.zig` asserts it).
 pub const link_count_max = 1280;
-/// The shortest web link a line can hold, for the bound above.
-pub const link_size_min = "[x](http://a)".len;
+/// The shortest web link, for the bound above.
+pub const link_shortest = "[x](http://a)";
 /// How deep `[` nest; past it, the rest of the line is text. CommonMark sets no limit; this
 /// bounds the work.
 const link_depth_max = 32;
 
 /// A link on a line: `line[open]` is its `[`, `line[close]` its `]`, and it ends before
 /// `line[end]`, just after its `)`. Its address, `\` escapes still in it, is
-/// `line[url_start..url_end]`.
+/// `line[url_start..url_end]`. `kept`: `send` writes it as a link; else it is text.
 const Link = struct {
     open: u32,
     close: u32,
     end: u32,
     url_start: u32,
     url_end: u32,
+    kept: bool,
 
     fn url(link: *const Link, line: []const u8) []const u8 {
         return line[link.url_start..link.url_end];
     }
+
+    /// Whether `send` writes it as a link: it has text, and a web address. An `<a>` with no
+    /// text is a link no one can see.
+    fn sendable(link: *const Link, line: []const u8) bool {
+        if (link.close == link.open + 1) return false;
+        return linksFindAllowed(link.url(line));
+    }
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Link) == 20);
+    std.debug.assert(@sizeOf(Link) == 24);
 }
 
 /// Finds the links on `line` as CommonMark's "look for link or image" step does, into
 /// `buffer`, in the order they start. Brackets pair up, so link text may hold `[1]`; a code
 /// span or a `\` escape binds tighter than a bracket; and a link can't hold a link, so every
-/// `[` still open when a link is found is text, and a link's address is not searched. A link
-/// is kept only if it has text and a web address (`linksFindAllowed`): an `<a>` with no text
-/// is a link no one can see. One it doesn't keep still counts as a link for the rest.
+/// `[` still open when a link is found is text, and a link's address is not searched. Every
+/// link CommonMark finds is listed, with `kept` set if `send` writes it as a link
+/// (`Link.sendable`), so that one it doesn't is written as text the same way.
 fn linksFind(line: []const u8, buffer: *[link_count_max]Link) []const Link {
     std.debug.assert(line.len <= std.math.maxInt(u32));
     var find: LinksFind = .{ .line = line, .links = buffer };
@@ -624,26 +640,37 @@ const LinksFind = struct {
         find.openers_count -= 1;
         const opener = find.openers[find.openers_count];
         if (opener.holds_link) return;
-        const link = linksFindAt(find.line, opener.index, close_index) orelse return;
+        const link = linksFindAt(find.line, .{ .open = opener.index, .close = close_index }) orelse
+            return;
 
         // Every `[` still open holds this link now, so none is a link; its address is not
         // searched for brackets.
         for (find.openers[0..find.openers_count]) |*outer| outer.holds_link = true;
-        find.index = link.end;
-        if (!linksFindKept(find.line, &link)) return;
-        if (find.links_count == link_count_max) return;
         // Each link starts after the one before ends, so they stay in order.
         if (find.links_count > 0) {
             std.debug.assert(find.links[find.links_count - 1].end <= link.open);
         }
         find.links[find.links_count] = link;
         find.links_count += 1;
+        // Full: the rest of the line is text, so no later link is found and none is missed.
+        if (find.links_count == link_count_max) {
+            find.index = @intCast(find.line.len);
+            return;
+        }
+        find.index = link.end;
     }
 };
 
-/// The link, as CommonMark reads one, that the `[` at `line[open]` and the `]` at
-/// `line[close]` make with the `(…)` after it, or null.
-fn linksFindAt(line: []const u8, open: u32, close: u32) ?Link {
+/// Where a link's brackets are: `line[open]` is its `[`, `line[close]` its `]`.
+const LinkBrackets = struct {
+    open: u32,
+    close: u32,
+};
+
+/// The link, as CommonMark reads one, that `brackets` make with the `(…)` after them, or null.
+fn linksFindAt(line: []const u8, brackets: LinkBrackets) ?Link {
+    const open = brackets.open;
+    const close = brackets.close;
     std.debug.assert(close > open);
     std.debug.assert(line[open] == '[');
     std.debug.assert(line[close] == ']');
@@ -651,21 +678,23 @@ fn linksFindAt(line: []const u8, open: u32, close: u32) ?Link {
     const target_start = close + 2;
     const target = linksFindTarget(line[target_start..]) orelse return null;
     const end = target_start + target.len_written;
+    const url_start = target_start + target.url_start;
+    const url_end = target_start + target.url_end;
     std.debug.assert(end <= line.len);
     std.debug.assert(line[end - 1] == ')');
-    return .{
+    std.debug.assert(close + 2 <= url_start);
+    std.debug.assert(url_start <= url_end);
+    std.debug.assert(url_end < end);
+    var link: Link = .{
         .open = open,
         .close = close,
         .end = end,
-        .url_start = target_start + target.url_start,
-        .url_end = target_start + target.url_end,
+        .url_start = url_start,
+        .url_end = url_end,
+        .kept = false,
     };
-}
-
-/// Whether `send` writes `link` as a link: it has text, and a web address.
-fn linksFindKept(line: []const u8, link: *const Link) bool {
-    if (link.close == link.open + 1) return false;
-    return linksFindAllowed(link.url(line));
+    link.kept = link.sendable(line);
+    return link;
 }
 
 /// Where the code span starting at `line[start]` ends, as `Inline.nextCode` reads it: after the
@@ -698,11 +727,9 @@ fn linksFindTarget(text: []const u8) ?LinkTarget {
     else
         linksFindTargetBare(text, url_start) orelse return null;
 
-    var index = url.end;
-    const after_url = index;
-    index = linksFindTargetSpaces(text, index);
+    var index = linksFindTargetSpaces(text, url.end);
     // A title needs space before it.
-    if (index > after_url) {
+    if (index > url.end) {
         if (index < text.len) {
             if (linksFindTargetTitleEnd(text, index)) |title_end| {
                 index = linksFindTargetSpaces(text, title_end);
@@ -710,13 +737,14 @@ fn linksFindTarget(text: []const u8) ?LinkTarget {
         }
     }
     if (!std.mem.startsWith(u8, text[index..], ")")) return null;
-    return .{ .url_start = url.start, .url_end = url.end_url, .len_written = index + 1 };
+    return .{ .url_start = url.url_start, .url_end = url.url_end, .len_written = index + 1 };
 }
 
-/// Where an address is in `text` (`start` to `end_url`), and where what follows it starts.
+/// Where an address is in `text` (`url_start` to `url_end`), and where what follows it starts
+/// (`end`, after a `>` that closes it).
 const LinkTargetUrl = struct {
-    start: u32,
-    end_url: u32,
+    url_start: u32,
+    url_end: u32,
     end: u32,
 };
 
@@ -726,7 +754,7 @@ fn linksFindTargetPointy(text: []const u8, start: u32) ?LinkTargetUrl {
     var index = start + 1;
     while (index < text.len) {
         switch (text[index]) {
-            '>' => return .{ .start = start + 1, .end_url = index, .end = index + 1 },
+            '>' => return .{ .url_start = start + 1, .url_end = index, .end = index + 1 },
             '<', '\n', '\r' => return null,
             '\\' => index += escapeLen(text[index..]),
             else => index += 1,
@@ -738,6 +766,8 @@ fn linksFindTargetPointy(text: []const u8, start: u32) ?LinkTargetUrl {
 /// A bare address at `text[start]`: up to a space, a control character, or a `)` that no
 /// `(` before it in the address opened.
 fn linksFindTargetBare(text: []const u8, start: u32) ?LinkTargetUrl {
+    std.debug.assert(start <= text.len);
+    if (start < text.len) std.debug.assert(text[start] != '<');
     var depth: u32 = 0;
     var index = start;
     while (index < text.len) {
@@ -752,7 +782,7 @@ fn linksFindTargetBare(text: []const u8, start: u32) ?LinkTargetUrl {
         index += if (byte == '\\') escapeLen(text[index..]) else 1;
     }
     if (depth > 0) return null;
-    return .{ .start = start, .end_url = index, .end = index };
+    return .{ .url_start = start, .url_end = index, .end = index };
 }
 
 /// Where the spaces and tabs from `text[start]` on end.
@@ -1051,6 +1081,23 @@ test "writeInline treats a link it won't send as a link, so it frees no outer br
     );
 }
 
+test "writeInline reads a link it won't send as text, with no markup in its target" {
+    // A backtick in such a link's target or title must not open code that swallows the next
+    // link, as CommonMark doesn't read a target as inline text.
+    try expectInline(
+        "[y](<mailto:`>) [z](https://a.example) ` x",
+        "[y](&lt;mailto:`&gt;) <a href=\"https://a.example\">z</a> ` x",
+    );
+    try expectInline(
+        "[y](mailto:a \"`\") [z](https://a.example) ` x",
+        "[y](mailto:a &quot;`&quot;) <a href=\"https://a.example\">z</a> ` x",
+    );
+    try expectInline(
+        "[](https://e.example/`) [z](https://a.example) ` x",
+        "[](https://e.example/`) <a href=\"https://a.example\">z</a> ` x",
+    );
+}
+
 test "writeInline finds no link after a [ nested past its depth limit" {
     const deep: [link_depth_max]u8 = @splat('[');
     try expectInline(
@@ -1064,14 +1111,20 @@ test "writeInline finds no link after a [ nested past its depth limit" {
 }
 
 test "writeInline writes links past its count limit as text" {
-    const one = "[x](http://a)";
-    var line: std.ArrayList(u8) = .empty;
-    defer line.deinit(std.testing.allocator);
-    for (0..link_count_max + 1) |_| try line.appendSlice(std.testing.allocator, one);
+    const count = link_count_max + 1;
+    const line = comptime build: {
+        @setEvalBranchQuota(count * link_shortest.len * 4);
+        var bytes: [count * link_shortest.len]u8 = undefined;
+        for (0..count) |index| {
+            @memcpy(bytes[index * link_shortest.len ..][0..link_shortest.len], link_shortest);
+        }
+        break :build bytes;
+    };
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
-    try writeInline(&out.writer, line.items);
-    try std.testing.expect(std.mem.endsWith(u8, out.written(), "</a>" ++ one));
+    try writeInline(&out.writer, &line);
+    try std.testing.expectEqual(link_count_max, std.mem.count(u8, out.written(), "<a href="));
+    try std.testing.expect(std.mem.endsWith(u8, out.written(), "</a>" ++ link_shortest));
 }
 
 /// HTML through `messages` and back through `send` gives the same HTML.
