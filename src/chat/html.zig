@@ -25,20 +25,26 @@ pub const Tag = struct {
     }
 
     /// The raw value of attribute `name` (still entity-encoded), or null if the tag has none.
+    /// The attributes are walked in order, so a name inside another attribute's quoted value
+    /// (`title="href=…"`) is never read as an attribute.
     pub fn attribute(tag: *const Tag, name: []const u8) ?[]const u8 {
         std.debug.assert(name.len > 0);
-        for (0..tag.attributes.len) |index| {
-            // Only a whole word counts, so `alt` doesn't match `data-alt`.
-            if (index > 0) {
-                if (!std.ascii.isWhitespace(tag.attributes[index - 1])) continue;
-            }
-            const rest = tag.attributes[index..];
-            if (!std.ascii.startsWithIgnoreCase(rest, name)) continue;
-            const after = rest[name.len..];
-            if (std.mem.startsWith(u8, after, "=")) return attributeValue(after[1..]);
+        var rest = tag.attributes;
+        while (true) {
+            rest = std.mem.trimStart(u8, rest, &std.ascii.whitespace);
+            if (rest.len == 0) return null;
+            const name_end = std.mem.indexOfAny(u8, rest, attribute_name_ends) orelse rest.len;
+            const found = rest[0..name_end];
+            rest = rest[name_end..];
+            // A name with no `=` has no value; whitespace follows it, or the end.
+            if (!std.mem.startsWith(u8, rest, "=")) continue;
+            const value = attributeValue(rest[1..]);
+            rest = rest[1 + value.len_written ..];
+            if (std.ascii.eqlIgnoreCase(found, name)) return value.text;
         }
-        return null;
     }
+
+    const attribute_name_ends = "=" ++ std.ascii.whitespace;
 };
 
 /// The common entities Teams writes, and what they stand for. Numeric entities other than `&#39;`
@@ -109,16 +115,25 @@ fn parseTag(inside: []const u8) Tag {
 }
 
 /// The value at the start of `rest`: quoted with `"` or `'`, or up to the next space.
-fn attributeValue(rest: []const u8) []const u8 {
-    if (rest.len == 0) return rest;
+/// An attribute's value, and how many bytes it takes as written, quotes included.
+const AttributeValue = struct {
+    text: []const u8,
+    len_written: usize,
+};
+
+fn attributeValue(rest: []const u8) AttributeValue {
+    if (rest.len == 0) return .{ .text = rest, .len_written = 0 };
     switch (rest[0]) {
         '"', '\'' => |quote| {
-            const end = std.mem.indexOfScalar(u8, rest[1..], quote) orelse rest.len - 1;
-            return rest[1..][0..end];
+            // An unclosed quote runs to the end.
+            const end = std.mem.indexOfScalar(u8, rest[1..], quote) orelse {
+                return .{ .text = rest[1..], .len_written = rest.len };
+            };
+            return .{ .text = rest[1..][0..end], .len_written = end + 2 };
         },
         else => {
             const end = std.mem.indexOfAny(u8, rest, &std.ascii.whitespace) orelse rest.len;
-            return rest[0..end];
+            return .{ .text = rest[0..end], .len_written = end };
         },
     }
 }
@@ -190,6 +205,20 @@ test "Tag.attribute reads quoted and bare values, ignoring case and look-alike n
     try std.testing.expectEqualStrings("20", tag.attribute("width").?);
     try std.testing.expectEqual(null, tag.attribute("src"));
     try std.testing.expectEqual(null, tag.attribute("href"));
+}
+
+test "Tag.attribute never reads a name inside another attribute's quoted value" {
+    var reader: Reader = .{
+        .rest =
+        \\<a title="see href=https://fake.example" href="https://real.example">
+        \\<a title='x href="https://fake.example"'>
+        ,
+    };
+    const spoofed = reader.next().?.tag;
+    try std.testing.expectEqualStrings("https://real.example", spoofed.attribute("href").?);
+    _ = reader.next().?.text;
+    const hidden = reader.next().?.tag;
+    try std.testing.expectEqual(null, hidden.attribute("href"));
 }
 
 test "a > inside a quoted value ends the tag early, harmlessly" {
