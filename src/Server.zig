@@ -317,13 +317,13 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\{{"name":"send","description":"Send one message to a chat.
 ++
-    \\ Write `text` in Markdown (CommonMark); Teams shows it formatted.
+    \\ Write `text` in Markdown; Teams shows it formatted.
 ++
     \\ Supported: `**bold**`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
     \\ ```` ``` ```` code blocks, `[text](https://…)` links, `#` to `###` headings,
 ++
-    \\ `- ` and `1. ` lists, and `> ` quotes.
+    \\ `- ` and `1. ` lists, and `> ` quotes. The tool formats nothing else; it shows as typed.
 ++
     \\ Do not send HTML: it shows as literal text.
 ++
@@ -337,7 +337,9 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\"text":{{"type":"string","minLength":1,
 ++
-    \\"description":"The message in Markdown (CommonMark), at most {[send_text_kib_max]d} KiB
+    \\"description":"The message in Markdown (see the tool for what is formatted), at most
+++
+    \\ {[send_text_kib_max]d} KiB
 ++
     \\ of UTF-8."}}
 ++
@@ -855,13 +857,13 @@ const tools_list_expected =
 ++
     \\{"name":"send","description":"Send one message to a chat.
 ++
-    \\ Write `text` in Markdown (CommonMark); Teams shows it formatted.
+    \\ Write `text` in Markdown; Teams shows it formatted.
 ++
     \\ Supported: `**bold**`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
     \\ ```` ``` ```` code blocks, `[text](https://…)` links, `#` to `###` headings,
 ++
-    \\ `- ` and `1. ` lists, and `> ` quotes.
+    \\ `- ` and `1. ` lists, and `> ` quotes. The tool formats nothing else; it shows as typed.
 ++
     \\ Do not send HTML: it shows as literal text.
 ++
@@ -877,7 +879,9 @@ const tools_list_expected =
 ++
     \\"text":{"type":"string","minLength":1,
 ++
-    \\"description":"The message in Markdown (CommonMark), at most 16 KiB
+    \\"description":"The message in Markdown (see the tool for what is formatted), at most
+++
+    \\ 16 KiB
 ++
     \\ of UTF-8."}},
 ++
