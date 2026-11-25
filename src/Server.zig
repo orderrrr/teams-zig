@@ -315,19 +315,31 @@ const tools_list = std.fmt.comptimePrint(
 ++ schema_none ++
     \\"annotations":{{"readOnlyHint":true}}}},
 ++
-    \\{{"name":"send","description":"Send one message, written in Markdown, to a chat.
+    \\{{"name":"send","description":"Send one message to a chat.
 ++
-    \\ Send only a message that the operator asked for in this session.
+    \\ Write `text` in Markdown (CommonMark); Teams shows it formatted.
 ++
-    \\ Show the chat and the text first.
+    \\ Supported: `**bold**`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ Never retried: after a failure, check the chat before sending again.",
+    \\ ```` ``` ```` code blocks, `[text](https://…)` links, `#` to `###` headings,
+++
+    \\ `- ` and `1. ` lists, and `> ` quotes.
+++
+    \\ Do not send HTML: it shows as literal text.
+++
+    \\ Send only a message that the operator requested in this session.
+++
+    \\ Show the operator the chat and the text first.
+++
+    \\ The tool never retries. After a failure, check the chat before sending again.",
 ++
     \\"inputSchema":{{"type":"object","properties":{{"chat":{[chat_schema]s},
 ++
     \\"text":{{"type":"string","minLength":1,
 ++
-    \\"description":"The message in Markdown, at most {[send_text_kib_max]d} KiB of UTF-8."}}
+    \\"description":"The message in Markdown (CommonMark), at most {[send_text_kib_max]d} KiB
+++
+    \\ of UTF-8."}}
 ++
     \\}},"required":["chat","text"],"additionalProperties":false}},
 ++
@@ -841,13 +853,23 @@ const tools_list_expected =
 ++
     \\"annotations":{"readOnlyHint":true}},
 ++
-    \\{"name":"send","description":"Send one message, written in Markdown, to a chat.
+    \\{"name":"send","description":"Send one message to a chat.
 ++
-    \\ Send only a message that the operator asked for in this session.
+    \\ Write `text` in Markdown (CommonMark); Teams shows it formatted.
 ++
-    \\ Show the chat and the text first.
+    \\ Supported: `**bold**`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ Never retried: after a failure, check the chat before sending again.",
+    \\ ```` ``` ```` code blocks, `[text](https://…)` links, `#` to `###` headings,
+++
+    \\ `- ` and `1. ` lists, and `> ` quotes.
+++
+    \\ Do not send HTML: it shows as literal text.
+++
+    \\ Send only a message that the operator requested in this session.
+++
+    \\ Show the operator the chat and the text first.
+++
+    \\ The tool never retries. After a failure, check the chat before sending again.",
 ++
     \\"inputSchema":{"type":"object","properties":{"chat":{"type":"string","minLength":1,
 ++
@@ -855,7 +877,9 @@ const tools_list_expected =
 ++
     \\"text":{"type":"string","minLength":1,
 ++
-    \\"description":"The message in Markdown, at most 16 KiB of UTF-8."}},
+    \\"description":"The message in Markdown (CommonMark), at most 16 KiB
+++
+    \\ of UTF-8."}},
 ++
     \\"required":["chat","text"],"additionalProperties":false},
 ++
