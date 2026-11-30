@@ -11,6 +11,8 @@ pub const writeHtmlAsMarkdown = markdown.writeHtml;
 pub const writeVisible = text.writeVisible;
 pub const nextControl = text.nextControl;
 pub const link_count_max = teams_html.link_count_max;
+/// The longest text `writeMarkdownAsHtml` reads.
+pub const text_size_max = @import("Blocks.zig").text_size_max;
 pub const link_shortest = teams_html.link_shortest;
 
 test {

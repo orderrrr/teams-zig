@@ -65,6 +65,8 @@ comptime {
     // `send` finds every link even in a message made only of the shortest ones.
     const link_size_min = md.link_shortest.len;
     std.debug.assert(md.link_count_max * link_size_min >= send_text_size_max);
+    // `md` reads no longer a text.
+    std.debug.assert(send_text_size_max <= md.text_size_max);
 }
 
 /// The longest `watch` waits after throttling or a failure before trying again.

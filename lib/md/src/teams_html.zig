@@ -2,25 +2,22 @@
 //! same forms. Every typed character is HTML-escaped, so nothing typed becomes markup.
 
 const std = @import("std");
+const Blocks = @import("Blocks.zig");
 const Emphasis = @import("Emphasis.zig");
 
-/// Writes `text`, Markdown you typed, as a message's HTML. Lines are paragraphs (lines next to
-/// each other share one, split by `<br>`), and a blank line between them stays. Lines starting
-/// `#`–`###`, `> `, `- `/`* `/`+ ` or `1. ` are headings, quotes and list items. Three or more
-/// backticks anywhere, unless a `\` escapes the first, fence a code block, kept as typed, as in
-/// Teams. `\r` is dropped. `links` says which addresses become links.
+/// Writes `text`, Markdown you typed, as a message's HTML, reading its blocks as CommonMark
+/// 0.31.2 does (`Blocks.zig`), with the owner's differences: a line break in a paragraph is
+/// `<br>` (D2), a blank line between the document's blocks stays (D3), and raw HTML is text
+/// (D6). `links` says which addresses become links.
 pub fn writeMarkdown(
     writer: *std.Io.Writer,
     text: []const u8,
     links: LinkPolicy,
 ) std.Io.Writer.Error!void {
-    var output: Output = .{ .writer = writer, .links = links };
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    while (lines.next()) |line_raw| {
-        const line = std.mem.trimEnd(u8, line_raw, "\r");
-        try output.line(line);
-    }
-    try output.finish();
+    std.debug.assert(text.len <= Blocks.text_size_max);
+    var blocks: Blocks = undefined;
+    blocks.read(text);
+    try writeBlocks(writer, text, &blocks, links);
 }
 
 /// Which link addresses `writeMarkdown` writes as links; the rest of a link is text.
@@ -30,226 +27,6 @@ pub const LinkPolicy = enum {
     /// Any address, for the CommonMark spec's examples, whose links are mostly local paths.
     any,
 };
-
-/// The HTML written so far, as far as the next line depends on it.
-const Output = struct {
-    writer: *std.Io.Writer,
-    links: LinkPolicy,
-    block: Block = .none,
-    /// What came before the next block: nothing yet, content, or content and then a blank line,
-    /// which the next block keeps.
-    before: enum { nothing, content, blank } = .nothing,
-
-    const Block = union(enum) {
-        none,
-        paragraph,
-        quote,
-        list_bulleted,
-        list_numbered,
-        /// A fenced code block that has held this many lines.
-        code: u32,
-
-        fn closeTags(block: Block) []const u8 {
-            return switch (block) {
-                .none => "",
-                .paragraph => "</p>",
-                .quote => "</blockquote>",
-                .list_bulleted => "</ul>",
-                .list_numbered => "</ol>",
-                .code => "</pre>",
-            };
-        }
-    };
-
-    /// A typed line. As in Teams' compose box, a run of three or more backticks anywhere, unless
-    /// a `\` escapes the first (`lineFenceUnescaped`), is a code fence: with a run of the same
-    /// length later on the line, what's between is a code block; without one, the block runs on
-    /// to a later fence (see `lineFenceOpen` for the rest of this line). Text before and after a
-    /// fence becomes its own block.
-    fn line(output: *Output, text: []const u8) std.Io.Writer.Error!void {
-        var rest = text;
-        // Each pass ends the line or consumes a fence and its partner, so it stops within it.
-        while (true) {
-            const rest_len_before = rest.len;
-            if (output.block == .code) {
-                rest = try output.lineCode(rest) orelse return;
-            }
-            const fence = lineFenceUnescaped(rest) orelse return output.lineText(rest);
-            std.debug.assert(fence.len >= 3);
-            std.debug.assert(fence.start + fence.len <= rest.len);
-            const before = std.mem.trim(u8, rest[0..fence.start], " \t");
-            if (before.len > 0) try output.lineText(before);
-            try output.startBlock(.{ .code = 0 });
-            try output.writer.writeAll("<pre>");
-
-            const after = rest[fence.start + fence.len ..];
-            const close_start = backtickRunFind(after, 0, fence.len) orelse
-                return output.lineFenceOpen(after);
-            std.debug.assert(close_start + fence.len <= after.len);
-            try writeEscaped(output.writer, std.mem.trim(u8, after[0..close_start], " \t"));
-            try output.closeBlock();
-            rest = std.mem.trim(u8, after[close_start + fence.len ..], " \t");
-            if (rest.len == 0) return;
-            std.debug.assert(rest.len < rest_len_before);
-        }
-    }
-
-    /// What follows a fence with no partner on its line: one word names the language and is
-    /// dropped; anything longer is the block's first line, so typed words are never lost.
-    fn lineFenceOpen(output: *Output, after: []const u8) std.Io.Writer.Error!void {
-        std.debug.assert(output.block == .code);
-        const rest = std.mem.trim(u8, after, " \t");
-        // No space inside: empty, or one word naming the language.
-        if (std.mem.indexOfAny(u8, rest, " \t") == null) return;
-        try output.lineCodeWrite(rest);
-    }
-
-    /// A line with no code fence: a blank line, a heading, a quote, a list item or text.
-    fn lineText(output: *Output, text: []const u8) std.Io.Writer.Error!void {
-        std.debug.assert(lineFenceUnescaped(text) == null);
-        if (std.mem.trim(u8, text, " \t").len == 0) {
-            try output.closeBlock();
-            if (output.before == .content) output.before = .blank;
-            return;
-        }
-        if (lineTextHeadingLevel(text)) |level| {
-            try output.startBlock(.none);
-            try output.writer.print("<h{d}>", .{level});
-            try writeInline(output.writer, text[level + 1 ..], output.links);
-            try output.writer.print("</h{d}>", .{level});
-            return;
-        }
-        if (lineTextQuoteStart(text)) |start| {
-            try output.continueBlock(.quote, "<blockquote>");
-            try output.writer.writeAll("<p>");
-            try writeInline(output.writer, text[start..], output.links);
-            try output.writer.writeAll("</p>");
-            return;
-        }
-        if (lineTextBulletStart(text)) |start| {
-            return output.lineTextItem(.list_bulleted, text[start..]);
-        }
-        if (lineTextNumberStart(text)) |start| {
-            return output.lineTextItem(.list_numbered, text[start..]);
-        }
-        if (output.block == .paragraph) {
-            try output.writer.writeAll("<br>");
-        } else {
-            try output.startBlock(.paragraph);
-            try output.writer.writeAll("<p>");
-        }
-        try writeInline(output.writer, text, output.links);
-    }
-
-    fn lineTextItem(output: *Output, list: Block, item: []const u8) std.Io.Writer.Error!void {
-        const open_tag = switch (list) {
-            .list_bulleted => "<ul>",
-            .list_numbered => "<ol>",
-            .none, .paragraph, .quote, .code => unreachable,
-        };
-        try output.continueBlock(list, open_tag);
-        try output.writer.writeAll("<li>");
-        try writeInline(output.writer, item, output.links);
-        try output.writer.writeAll("</li>");
-    }
-
-    /// A line inside a code block, written as typed, escaped. A fence on it ends the block, after
-    /// the code before the fence; what follows the fence on the line is returned, or null if
-    /// nothing does.
-    fn lineCode(output: *Output, text: []const u8) std.Io.Writer.Error!?[]const u8 {
-        std.debug.assert(output.block == .code);
-        const found = lineFence(text) orelse {
-            try output.lineCodeWrite(text);
-            return null;
-        };
-        // Code typed before the fence on its line, as in `ls -la```, is the block's last line.
-        const code = text[0..found.start];
-        if (std.mem.trim(u8, code, " \t").len > 0) try output.lineCodeWrite(code);
-        try output.closeBlock();
-        const after = std.mem.trim(u8, text[found.start + found.len ..], " \t");
-        if (after.len == 0) return null;
-        return after;
-    }
-
-    fn lineCodeWrite(output: *Output, code: []const u8) std.Io.Writer.Error!void {
-        if (output.block.code > 0) try output.writer.writeByte('\n');
-        try writeEscaped(output.writer, code);
-        output.block.code += 1;
-    }
-
-    /// Keeps `block` going if it's the current one; otherwise closes that and opens `block`.
-    fn continueBlock(output: *Output, block: Block, open_tag: []const u8) std.Io.Writer.Error!void {
-        if (std.meta.activeTag(output.block) == std.meta.activeTag(block)) return;
-        try output.startBlock(block);
-        try output.writer.writeAll(open_tag);
-    }
-
-    /// Closes the current block, writes a pending blank line, and makes `block` current.
-    fn startBlock(output: *Output, block: Block) std.Io.Writer.Error!void {
-        try output.closeBlock();
-        if (output.before == .blank) try output.writer.writeAll("<p>&nbsp;</p>");
-        output.before = .content;
-        output.block = block;
-    }
-
-    fn closeBlock(output: *Output) std.Io.Writer.Error!void {
-        try output.writer.writeAll(output.block.closeTags());
-        output.block = .none;
-    }
-
-    /// Closes what the text left open, a code block without its closing fence included.
-    fn finish(output: *Output) std.Io.Writer.Error!void {
-        try output.closeBlock();
-    }
-};
-
-/// A code fence on a line: where its run of backticks starts and how long it is.
-const Fence = struct {
-    start: u32,
-    len: u32,
-};
-
-/// The first run of three or more backticks on a line, or null if there's none. Inside a code
-/// block a `\` is code, so this one reads no escapes.
-fn lineFence(text: []const u8) ?Fence {
-    std.debug.assert(text.len <= std.math.maxInt(u32));
-    var search_start: u32 = 0;
-    while (std.mem.indexOfScalarPos(u8, text, search_start, '`')) |run_index| {
-        const run_start: u32 = @intCast(run_index);
-        const run_end: u32 = @intCast(
-            std.mem.indexOfNonePos(u8, text, run_start, "`") orelse text.len,
-        );
-        // Each pass moves past a whole run, so the loop ends within `text`.
-        std.debug.assert(run_end > run_start);
-        std.debug.assert(run_end <= text.len);
-        if (run_end - run_start >= 3) return .{ .start = run_start, .len = run_end - run_start };
-        search_start = run_end;
-    }
-    return null;
-}
-
-/// The first fence on a line outside a code block. As in CommonMark, escapes are read first: a
-/// backtick after a `\` is text, and the rest of its run counts on its own.
-fn lineFenceUnescaped(text: []const u8) ?Fence {
-    std.debug.assert(text.len <= std.math.maxInt(u32));
-    var index: u32 = 0;
-    while (index < text.len) {
-        const index_before = index;
-        switch (text[index]) {
-            '\\' => index += escapeLen(text[index..]),
-            '`' => {
-                const run_end: u32 = @intCast(
-                    std.mem.indexOfNonePos(u8, text, index, "`") orelse text.len,
-                );
-                if (run_end - index >= 3) return .{ .start = index, .len = run_end - index };
-                index = run_end;
-            },
-            else => index += 1,
-        }
-        std.debug.assert(index > index_before);
-    }
-    return null;
-}
 
 /// Where the first run of exactly `run_len` backticks at or after `search_start` begins, or null
 /// if there's none.
@@ -271,56 +48,120 @@ fn backtickRunFind(text: []const u8, search_start: u32, run_len: u32) ?u32 {
     return null;
 }
 
-/// The level of a `# `, `## ` or `### ` heading line, or null.
-fn lineTextHeadingLevel(text: []const u8) ?u8 {
-    std.debug.assert(text.len > 0);
-    const level = std.mem.indexOfNone(u8, text, "#") orelse return null;
-    if (level == 0) return null;
-    if (level > 3) return null;
-    if (text[level] != ' ') return null;
-    return @intCast(level);
+/// Writes the blocks `Blocks.read` found in `text`: containers as their tags, a paragraph's
+/// or heading's lines as inline HTML with `<br>` between them (D2), code as typed. A
+/// paragraph straight in a tight list's item has no `<p>`. A blank line before a block in the
+/// document is kept as an empty paragraph (D3).
+fn writeBlocks(
+    writer: *std.Io.Writer,
+    text: []const u8,
+    blocks: *const Blocks,
+    links: LinkPolicy,
+) std.Io.Writer.Error!void {
+    var containers: [Blocks.depth_max + 2]Container = undefined;
+    var container_count: u32 = 0;
+    for (blocks.blocks[0..blocks.block_count]) |block| {
+        if (block.blank_before) try writer.writeAll("<p>&nbsp;</p>");
+        switch (block.kind) {
+            .quote_open => {
+                try writer.writeAll("<blockquote>");
+                containers[container_count] = .quote;
+                container_count += 1;
+            },
+            .list_open => |list| {
+                if (!list.ordered) {
+                    try writer.writeAll("<ul>");
+                } else if (list.start == 1) {
+                    try writer.writeAll("<ol>");
+                } else {
+                    try writer.print("<ol start=\"{d}\">", .{list.start});
+                }
+                containers[container_count] = if (list.tight) .list_tight else .list_loose;
+                container_count += 1;
+            },
+            .item_open => {
+                try writer.writeAll("<li>");
+                std.debug.assert(container_count > 0);
+                const list = containers[container_count - 1];
+                containers[container_count] = if (list == .list_tight) .item_tight else .item;
+                container_count += 1;
+            },
+            .quote_close, .list_close, .item_close => {
+                std.debug.assert(container_count > 0);
+                container_count -= 1;
+                try writer.writeAll(switch (block.kind) {
+                    .quote_close => "</blockquote>",
+                    .list_close => |list| if (list.ordered) "</ol>" else "</ul>",
+                    .item_close => "</li>",
+                    else => unreachable,
+                });
+            },
+            .paragraph => |lines| {
+                const tight = if (container_count > 0)
+                    containers[container_count - 1] == .item_tight
+                else
+                    false;
+                if (!tight) try writer.writeAll("<p>");
+                try writeBlocksInline(writer, text, blocks, lines, links);
+                if (!tight) try writer.writeAll("</p>");
+            },
+            .heading => |heading| {
+                try writer.print("<h{d}>", .{heading.level});
+                try writeBlocksInline(writer, text, blocks, heading.lines, links);
+                try writer.print("</h{d}>", .{heading.level});
+            },
+            .thematic_break => try writer.writeAll("<hr>"),
+            .code => |code| {
+                try writer.writeAll("<pre>");
+                // A fenced block's first line is its info string, which Teams has no use for.
+                const skip: u32 = if (code.fenced) 1 else 0;
+                const first = code.lines.first + @min(skip, code.lines.count);
+                const end = code.lines.first + code.lines.count;
+                for (blocks.lines[first..end], first..) |line, index| {
+                    if (index > first) try writer.writeByte('\n');
+                    try writer.splatByteAll(' ', line.spaces);
+                    try writeEscaped(writer, text[line.start..line.end]);
+                }
+                try writer.writeAll("</pre>");
+            },
+        }
+    }
+    std.debug.assert(container_count == 0);
 }
 
-/// Where a quote line's text starts, after `>` and one optional space; null if it isn't one.
-fn lineTextQuoteStart(text: []const u8) ?u32 {
-    std.debug.assert(text.len > 0);
-    if (text[0] != '>') return null;
-    if (std.mem.startsWith(u8, text, "> ")) return 2;
-    return 1;
-}
+const Container = enum { quote, list_tight, list_loose, item, item_tight };
 
-/// Where a bullet item's text starts, after `- `, `* ` or `+ `; null if it isn't one.
-fn lineTextBulletStart(text: []const u8) ?u32 {
-    if (text.len < 2) return null;
-    if (std.mem.indexOfScalar(u8, "-*+", text[0]) == null) return null;
-    if (text[1] != ' ') return null;
-    return 2;
-}
-
-/// Where a numbered item's text starts, after up to nine digits, `.` or `)`, and a space; null
-/// if it isn't one.
-fn lineTextNumberStart(text: []const u8) ?u32 {
-    const digit_count = std.mem.indexOfNone(u8, text, "0123456789") orelse return null;
-    if (digit_count == 0) return null;
-    if (digit_count > 9) return null;
-    if (text.len < digit_count + 2) return null;
-    if (std.mem.indexOfScalar(u8, ".)", text[digit_count]) == null) return null;
-    if (text[digit_count + 1] != ' ') return null;
-    return @intCast(digit_count + 2);
+/// A paragraph's or heading's lines, joined with line breaks and without spaces at the end,
+/// as inline HTML.
+fn writeBlocksInline(
+    writer: *std.Io.Writer,
+    text: []const u8,
+    blocks: *const Blocks,
+    lines: Blocks.Lines,
+    links: LinkPolicy,
+) std.Io.Writer.Error!void {
+    var buffer: [Blocks.text_size_max]u8 = undefined;
+    var joined = std.Io.Writer.fixed(&buffer);
+    for (blocks.lines[lines.first..][0..lines.count], 0..) |line, index| {
+        if (index > 0) joined.writeByte('\n') catch unreachable;
+        joined.writeAll(text[line.start..line.end]) catch unreachable;
+    }
+    const content = std.mem.trimEnd(u8, joined.buffered(), " \t");
+    try writeInline(writer, content, links);
 }
 
 /// The bytes that can start markup, so plain text runs up to the next of them.
-const inline_special = "\\`[*_~";
+const inline_special = "\\`[*_~\n";
 
-/// Writes one line of Markdown as inline HTML: `**bold**` or `__bold__`, `_italic_` or `*italic*`,
-/// `~~strike~~`, `` `code` ``, `[text](https://…)`, and `\` before punctuation for a literal.
-/// Markers pair as CommonMark pairs them (`Emphasis.zig`); a marker with no partner is text.
+/// Writes a paragraph's or heading's Markdown as inline HTML: `**bold**` or `__bold__`,
+/// `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``, `[text](https://…)`, `\` before
+/// punctuation for a literal, and a line break as `<br>` (D2). Markers pair as CommonMark pairs
+/// them (`Emphasis.zig`); a marker with no partner is text.
 fn writeInline(
     writer: *std.Io.Writer,
     line: []const u8,
     policy: LinkPolicy,
 ) std.Io.Writer.Error!void {
-    std.debug.assert(std.mem.indexOfScalar(u8, line, '\n') == null);
     std.debug.assert(line.len <= std.math.maxInt(u32));
     var links_buffer: [link_count_max]Link = undefined;
     const links = linksFind(line, policy, &links_buffer);
@@ -421,7 +262,16 @@ const Inline = struct {
         if (try state.nextCode()) return;
         if (try state.nextLink()) return;
         if (try state.nextMarker()) return;
+        if (try state.nextLineBreak()) return;
         try state.nextText();
+    }
+
+    /// A line break in a paragraph: `<br>`, as Teams' compose box makes one (D2).
+    fn nextLineBreak(state: *Inline) std.Io.Writer.Error!bool {
+        if (state.line[state.index] != '\n') return false;
+        try state.writer.writeAll("<br>");
+        state.index += 1;
+        return true;
     }
 
     fn rest(state: *const Inline) []const u8 {
@@ -456,7 +306,7 @@ const Inline = struct {
         std.debug.assert(close_start > run_len);
         std.debug.assert(close_start + run_len <= text.len);
         try state.writer.writeAll("<code>");
-        try writeEscaped(state.writer, nextCodeTrim(text[run_len..close_start]));
+        try writeEscapedCode(state.writer, nextCodeTrim(text[run_len..close_start]));
         try state.writer.writeAll("</code>");
         state.index += close_start + run_len;
         return true;
@@ -466,9 +316,9 @@ const Inline = struct {
     /// spaces, so `` `` `x` `` `` shows `` `x` ``.
     fn nextCodeTrim(code: []const u8) []const u8 {
         if (code.len < 2) return code;
-        if (code[0] != ' ') return code;
-        if (code[code.len - 1] != ' ') return code;
-        if (std.mem.indexOfNone(u8, code, " ") == null) return code;
+        if (std.mem.indexOfScalar(u8, " \n", code[0]) == null) return code;
+        if (std.mem.indexOfScalar(u8, " \n", code[code.len - 1]) == null) return code;
+        if (std.mem.indexOfNone(u8, code, " \n") == null) return code;
         return code[1 .. code.len - 1];
     }
 
@@ -549,10 +399,15 @@ const Inline = struct {
     }
 
     /// Plain text, up to the next byte that could start markup.
+    /// Spaces and tabs before a line break are dropped.
     fn nextText(state: *Inline) std.Io.Writer.Error!void {
         const text = state.rest();
         const run_len = std.mem.indexOfAny(u8, text[1..], inline_special) orelse text.len - 1;
-        try writeEscaped(state.writer, text[0 .. run_len + 1]);
+        var run = text[0 .. run_len + 1];
+        if (run.len < text.len) {
+            if (text[run.len] == '\n') run = std.mem.trimEnd(u8, run, " \t");
+        }
+        try writeEscaped(state.writer, run);
         state.index += @intCast(run_len + 1);
     }
 };
@@ -871,6 +726,18 @@ fn linksFindAllowed(url: []const u8) bool {
     else
         return false;
     return std.mem.trim(u8, after_scheme, " ").len > 0;
+}
+
+/// Writes code as `writeEscaped` does, with each line break as a space, as CommonMark reads a
+/// code span.
+fn writeEscapedCode(writer: *std.Io.Writer, code: []const u8) std.Io.Writer.Error!void {
+    var lines = std.mem.splitScalar(u8, code, '\n');
+    var first = true;
+    while (lines.next()) |line| {
+        if (!first) try writer.writeByte(' ');
+        first = false;
+        try writeEscaped(writer, line);
+    }
 }
 
 /// Writes text with `&`, `<`, `>` and `"` as entities.
@@ -1356,55 +1223,84 @@ test "writeMarkdown writes paragraphs, line breaks and blank lines" {
     try expectMarkdown("", "");
 }
 
-test "writeMarkdown writes headings, quotes and lists" {
+test "writeMarkdown writes headings, quotes and lists as CommonMark reads them" {
     try expectMarkdown("## fake *one*", "<h2>fake <i>one</i></h2>");
-    try expectMarkdown("#### fake", "<p>#### fake</p>");
+    try expectMarkdown("#### fake", "<h4>fake</h4>");
+    try expectMarkdown("fake\n===", "<h1>fake</h1>");
     try expectMarkdown("> fake one\n>fake two",
-        \\<blockquote><p>fake one</p><p>fake two</p></blockquote>
+        \\<blockquote><p>fake one<br>fake two</p></blockquote>
     );
+    // A lazy line goes on the quote's paragraph.
+    try expectMarkdown("> fake one\nfake two",
+        \\<blockquote><p>fake one<br>fake two</p></blockquote>
+    );
+    // Another bullet or delimiter starts another list.
     try expectMarkdown("- a\n* b\n1. c\n2) d",
-        \\<ul><li>a</li><li>b</li></ul><ol><li>c</li><li>d</li></ol>
+        \\<ul><li>a</li></ul><ul><li>b</li></ul><ol><li>c</li></ol><ol start="2"><li>d</li></ol>
     );
+    // A blank line between items makes the list loose: its items' text is in paragraphs.
+    try expectMarkdown("- a\n\n- b", "<ul><li><p>a</p></li><li><p>b</p></li></ul>");
+    try expectMarkdown("- a\n  - b\n\n  c",
+        \\<ul><li><p>a</p><ul><li>b</li></ul><p>c</p></li></ul>
+    );
+    try expectMarkdown("***", "<hr>");
 }
 
-test "writeMarkdown makes a code block from ``` anywhere on a line, as Teams does" {
-    try expectMarkdown("```ls -la```\nfake", "<pre>ls -la</pre><p>fake</p>");
-    try expectMarkdown("fake: ```ls -la``` after", "<p>fake:</p><pre>ls -la</pre><p>after</p>");
+test "writeMarkdown fences code only at a line start, as CommonMark does (D1)" {
     try expectMarkdown("```zig\nfake\n```", "<pre>fake</pre>");
     try expectMarkdown("````\nfake\n````", "<pre>fake</pre>");
-    try expectMarkdown("fake: ```\none\ntwo```\nafter",
-        \\<p>fake:</p><pre>one
-        \\two</pre><p>after</p>
-    );
-    try expectMarkdown("```\nfake\n``` after", "<pre>fake</pre><p>after</p>");
-    try expectMarkdown("``two`` stays", "<p><code>two</code> stays</p>");
-    // After an unpaired fence one word is the language; more words are code, never dropped.
-    try expectMarkdown("fake ```zig\none\n```", "<p>fake</p><pre>one</pre>");
-    try expectMarkdown("wrap it in ``` for a block", "<p>wrap it in</p><pre>for a block</pre>");
-    // A run of another length doesn't close the block.
-    try expectMarkdown("```a```` b", "<pre>a```` b</pre>");
-    try expectMarkdown("```a``` mid ```b```", "<pre>a</pre><p>mid</p><pre>b</pre>");
-    try expectMarkdown("```\na``` ```b```", "<pre>a</pre><pre>b</pre>");
-    try expectMarkdown("``` ```", "<pre></pre>");
-    // The owner's message, its lines joined by the shell: the snippet becomes a code block.
+    try expectMarkdown("~~~\nfake\n~~~", "<pre>fake</pre>");
+    try expectMarkdown("    fake\n      more", "<pre>fake\n  more</pre>");
+    // Backticks inside a line make a code span, or are text.
+    try expectMarkdown("```ls -la```\nfake", "<p><code>ls -la</code><br>fake</p>");
+    try expectMarkdown("fake: ```ls -la``` after", "<p>fake: <code>ls -la</code> after</p>");
+    try expectMarkdown("wrap it in ``` for a block", "<p>wrap it in ``` for a block</p>");
+    // A fence with text after it doesn't close the block.
+    try expectMarkdown("```\nfake\n``` after", "<pre>fake\n``` after</pre>");
+    // The owner's message, its lines joined by the shell: the snippet is a code span.
     const joined = "So cool: ```send \"Fake\" \"**hi** \\`test\\`\"```in markdown " ++
         "[link](https://example.invalid)";
-    try expectMarkdown(joined, "<p>So cool:</p>" ++
-        "<pre>send &quot;Fake&quot; &quot;**hi** \\`test\\`&quot;</pre>" ++
-        "<p>in markdown <a href=\"https://example.invalid\">link</a></p>");
+    try expectMarkdown(joined, "<p>So cool: " ++
+        "<code>send &quot;Fake&quot; &quot;**hi** \\`test\\`&quot;</code>" ++
+        "in markdown <a href=\"https://example.invalid\">link</a></p>");
 }
 
-test "writeMarkdown reads a backslash before a backtick before it looks for a fence" {
+test "writeMarkdown reads a backslash before a backtick as text, so no fence starts there" {
     // CommonMark reads escapes first: an escaped backtick is text (spec 0.31.2 example 14).
     try expectMarkdown("\\`not code`", "<p>`not code`</p>");
     try expectMarkdown("see \\``` here\nnext", "<p>see ``` here<br>next</p>");
     try expectMarkdown("\\```\nfake", "<p>```<br>fake</p>");
-    // Only the escaped backtick is text; three after it still fence.
-    try expectMarkdown("\\````\nfake\n```", "<p>`</p><pre>fake</pre>");
-    // An escaped backslash escapes nothing after it.
-    try expectMarkdown("\\\\```\nfake\n```", "<p>\\</p><pre>fake</pre>");
-    // Inside a code block a backslash is code, so it doesn't stop the closing fence.
-    try expectMarkdown("```\nfake \\```", "<pre>fake \\</pre>");
+    // Inside a code block a backslash is code; a line that starts with it closes nothing.
+    try expectMarkdown("```\nfake \\```", "<pre>fake \\```</pre>");
+}
+
+/// `text` `count` times, as Zig 0.17 has no `**`.
+fn repeat(comptime text: []const u8, comptime count: usize) [text.len * count]u8 {
+    @setEvalBranchQuota(text.len * count * 2 + 1000);
+    var result: [text.len * count]u8 = undefined;
+    for (0..count) |index| @memcpy(result[index * text.len ..][0..text.len], text);
+    return result;
+}
+
+test "writeMarkdown nests containers up to its depth limit, then reads the rest as text" {
+    const line = repeat("> ", Blocks.depth_max + 8) ++ "a";
+    // The quotes past the limit are text in the innermost quote's paragraph.
+    const expected = repeat("<blockquote>", Blocks.depth_max) ++ "<p>" ++ repeat("&gt; ", 8) ++
+        "a</p>" ++ repeat("</blockquote>", Blocks.depth_max);
+    try expectMarkdown(line, expected);
+}
+
+test "writeMarkdown keeps all the text past its block limit, as one paragraph" {
+    // Each line opens a list in a list item: more blocks than the limit allows in 16 KiB.
+    const item = "- - a\n";
+    const item_count = Blocks.text_size_max / item.len;
+    const text = repeat(item, item_count);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try writeMarkdown(&out.writer, &text, .web);
+    // No tag holds an `a`, so each one is an item's text.
+    try std.testing.expectEqual(item_count, std.mem.count(u8, out.written(), "a"));
+    try std.testing.expect(std.mem.endsWith(u8, out.written(), "</p>"));
 }
 
 test "writeMarkdown fences code as typed and closes an unclosed fence" {

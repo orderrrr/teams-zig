@@ -741,6 +741,7 @@ Measured at `d761297`, all 652 spec examples: `send` matched 192 exactly (220 al
 - A5 tabs.
 - A6 link reference definitions.
 - B1 entities and numeric references; B2 the rest of backslash escapes, hard line breaks; B3 autolinks; B4 links in full (titles, reference links, D7); B5 images (D5); B6 raw HTML (D6); B7 code span edges.
+- Decided while building: A1–A5 land as one chunk, as the new block parser replaces the line reader in one piece (a half of it would break `send`'s headings, lists and code). A6 moves to phase B, beside B4: reference definitions matter only with reference links.
 - C1 `messages` escapes literal markers in text; C2 `<hr>`; C3 loose lists and items with several paragraphs; C4 images and link titles; C5 `<h4>`–`<h6>`. Read back through `send`'s own parser once it conforms.
 
 ## 0.12.0 gate
