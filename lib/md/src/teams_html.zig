@@ -197,7 +197,7 @@ const MarkdownBlocks = struct {
     }
 };
 
-const inline_special = "\\`[*_~\n&<";
+const inline_special = "\\`[*_~\n&<!";
 
 /// Writes a paragraph's or heading's Markdown as inline HTML: `**bold**` or `__bold__`,
 /// `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``, `[text](https://…)`, `\` before
@@ -216,6 +216,8 @@ fn writeInline(
     var state: Inline = .{
         .writer = writer,
         .line = line,
+        .index = 0,
+        .end = @intCast(line.len),
         .links = links,
         .emphasis = &emphasis,
         .link_policy = link_policy,
@@ -223,23 +225,50 @@ fn writeInline(
     try state.writeAll();
 }
 
-/// Reads the line's marker runs into `emphasis` and pairs them: the text of each link apart, as
-/// a link can't share a pair with what's outside it, then the rest of the line.
+/// Reads the line's marker runs into `emphasis` and pairs them: the text of each link or image
+/// apart, as a link can't share a pair with what's outside it, then the rest of the line. An
+/// image's text may hold links and images, read apart in turn.
 fn emphasisFind(emphasis: *Emphasis, line: []const u8, links: []const Link) void {
-    var chain: Emphasis.Chain = .{};
+    // `texts[0]` is the whole line; `texts[depth]` the innermost link text being read.
+    var texts: [link_depth_max + 1]EmphasisText = undefined;
+    texts[0] = .{ .chain = .{}, .end = @intCast(line.len), .after = @intCast(line.len) };
+    var depth: u32 = 0;
     var index: u32 = 0;
-    for (links) |link| {
+    for (links) |*link| {
         // Runs are added in the order they start.
-        std.debug.assert(link.open >= index);
-        emphasisFindRuns(emphasis, &chain, line, .{ .start = index, .end = link.open });
-        var text_chain: Emphasis.Chain = .{};
-        const text_span: Emphasis.Span = .{ .start = link.open + 1, .end = link.close };
-        emphasisFindRuns(emphasis, &text_chain, line, text_span);
-        emphasis.process(text_chain);
-        index = link.end;
+        std.debug.assert(link.start() >= index);
+        while (link.start() >= texts[depth].end) {
+            emphasisFindText(emphasis, line, &texts[depth], index);
+            index = texts[depth].after;
+            depth -= 1;
+        }
+        emphasisFindRuns(emphasis, &texts[depth].chain, line, .{
+            .start = index,
+            .end = link.start(),
+        });
+        depth += 1;
+        texts[depth] = .{ .chain = .{}, .end = link.close, .after = link.end };
+        index = link.open + 1;
     }
-    emphasisFindRuns(emphasis, &chain, line, .{ .start = index, .end = @intCast(line.len) });
-    emphasis.process(chain);
+    while (depth > 0) : (depth -= 1) {
+        emphasisFindText(emphasis, line, &texts[depth], index);
+        index = texts[depth].after;
+    }
+    emphasisFindText(emphasis, line, &texts[0], index);
+}
+
+/// A text whose marker runs pair among themselves: the line, or a link's text, which ends at
+/// `end`, and the link at `after`.
+const EmphasisText = struct {
+    chain: Emphasis.Chain,
+    end: u32,
+    after: u32,
+};
+
+/// Adds the runs of the rest of `text`, from `start`, and pairs them.
+fn emphasisFindText(emphasis: *Emphasis, line: []const u8, text: *EmphasisText, start: u32) void {
+    emphasisFindRuns(emphasis, &text.chain, line, .{ .start = start, .end = text.end });
+    emphasis.process(text.chain);
 }
 
 /// Adds the marker runs of `line[start..end]`, which holds no link, to `chain`, reading escapes
@@ -276,13 +305,16 @@ fn emphasisFindRuns(
     }
 }
 
-/// One line on its way to inline HTML.
+/// One line, or a link's text in it, on its way to inline HTML.
 const Inline = struct {
     writer: *std.Io.Writer,
+    /// The whole line.
     line: []const u8,
     /// Where the next unwritten byte is.
-    index: u32 = 0,
-    /// The line's links, by where they start (see `linksFind`).
+    index: u32,
+    /// Where the text being written ends: the line's end, or a link's `]`.
+    end: u32,
+    /// The links in the text, by where they start (see `linksFind`).
     links: []const Link,
     /// The first of `links` not yet written or passed.
     link_next: u32 = 0,
@@ -292,12 +324,13 @@ const Inline = struct {
     emphasis: *const Emphasis,
     /// The first run of `emphasis` not yet written or passed.
     run_next: u32 = 0,
-    /// Where `line` starts in the whole line: past a link's `[` for its text.
-    offset: u32 = 0,
+    /// Whether `line` is inside an `<a>`, which can't hold another: a link or image in it is
+    /// written as its text.
+    in_anchor: bool = false,
 
     /// Writes the whole line; the pairs nest, so every tag opened is closed.
     fn writeAll(state: *Inline) std.Io.Writer.Error!void {
-        while (state.index < state.line.len) {
+        while (state.index < state.end) {
             const index_before = state.index;
             try state.next();
             // Checked after success only: a failed write leaves the index where it was.
@@ -307,7 +340,7 @@ const Inline = struct {
 
     /// Writes the next piece of the line: an escape, code, a link, a marker or plain text.
     fn next(state: *Inline) std.Io.Writer.Error!void {
-        std.debug.assert(state.index < state.line.len);
+        std.debug.assert(state.index < state.end);
         if (try state.nextEscape()) return;
         if (try state.nextCode()) return;
         if (try state.nextAutolink()) return;
@@ -359,7 +392,7 @@ const Inline = struct {
     }
 
     fn rest(state: *const Inline) []const u8 {
-        return state.line[state.index..];
+        return state.line[state.index..state.end];
     }
 
     /// `\` before punctuation: the punctuation, as text. Before a line break, a hard break:
@@ -424,30 +457,43 @@ const Inline = struct {
         return code[1 .. code.len - 1];
     }
 
-    /// A link that `linksFind` found starting here: its text, with its own inline markup, in
-    /// an `<a>` to its address.
+    /// A link or image that `linksFind` found starting here: a link's text, with its own inline
+    /// markup, in an `<a>` to its address; an image as a link to it, with its text plain, as
+    /// alt text is (D5).
     fn nextLink(state: *Inline) std.Io.Writer.Error!bool {
         if (state.link_next == state.links.len) return false;
         const link = state.links[state.link_next];
         // `linksFind` skips code and escapes as `next` reads them, so no link is passed over.
-        std.debug.assert(link.open >= state.index);
-        if (link.open != state.index) return false;
-        state.link_next += 1;
+        std.debug.assert(link.start() >= state.index);
+        if (link.start() != state.index) return false;
+        const inner = linksInside(state.links[state.link_next + 1 ..], link);
+        state.link_next += 1 + @as(u32, @intCast(inner.len));
         std.debug.assert(state.line[link.close] == ']');
         std.debug.assert(link.close < link.end);
         std.debug.assert(state.line[link.end - 1] == ')');
 
-        // A link can't hold a link, so the text is read with no links.
+        var tags_dropped: TagsDropped = .{ .out = state.writer };
         var text_state: Inline = .{
-            .writer = state.writer,
-            .line = state.line[link.open + 1 .. link.close],
-            .links = &.{},
+            .writer = if (link.image and link.kept) &tags_dropped.writer else state.writer,
+            .line = state.line,
+            .index = link.open + 1,
+            .end = link.close,
+            .links = inner,
             .emphasis = state.emphasis,
             .link_policy = state.link_policy,
             .run_next = state.run_next,
-            .offset = state.offset + link.open + 1,
+            .in_anchor = state.in_anchor or link.kept,
         };
-        if (link.kept) {
+        if (!link.kept) {
+            // A link `send` won't make is text; its target, as CommonMark reads it, holds no
+            // markup, so a backtick there opens no code.
+            if (link.image) try state.writer.writeAll("!");
+            try state.writer.writeAll("[");
+            try text_state.writeAll();
+            try writeEscaped(state.writer, state.line[link.close..link.end]);
+        } else if (state.in_anchor) {
+            try text_state.writeAll();
+        } else {
             try state.writer.writeAll("<a href=\"");
             try writeHref(state.writer, link.url(state.line), .link);
             if (link.title) |title| {
@@ -457,15 +503,9 @@ const Inline = struct {
             try state.writer.writeAll("\">");
             try text_state.writeAll();
             try state.writer.writeAll("</a>");
-        } else {
-            // A link `send` won't make is text; its target, as CommonMark reads it, holds no
-            // markup, so a backtick there opens no code.
-            try state.writer.writeAll("[");
-            try text_state.writeAll();
-            try writeEscaped(state.writer, state.line[link.close..link.end]);
         }
         state.index = link.end;
-        std.debug.assert(state.index <= state.line.len);
+        std.debug.assert(state.index <= state.end);
         return true;
     }
 
@@ -473,7 +513,7 @@ const Inline = struct {
     /// pair took, as text, then the tags it opens.
     fn nextMarker(state: *Inline) std.Io.Writer.Error!bool {
         const emphasis = state.emphasis;
-        const at = state.offset + state.index;
+        const at = state.index;
         // Runs in a link's text, written apart, are passed over.
         while (state.run_next < emphasis.run_count) : (state.run_next += 1) {
             if (emphasis.runs[state.run_next].start >= at) break;
@@ -482,8 +522,7 @@ const Inline = struct {
         const run = &emphasis.runs[state.run_next];
         if (run.start != at) return false;
         state.run_next += 1;
-        std.debug.assert(state.index + run.len <= state.line.len);
-        // `offset` puts this line where `emphasisFind` read it.
+        std.debug.assert(state.index + run.len <= state.end);
         std.debug.assert(state.line[state.index] == run.byte);
 
         var close_next = run.closes_first;
@@ -519,6 +558,58 @@ const Inline = struct {
     }
 };
 
+/// Passes on what an `Inline` writes without its tags, for an image's alt text, which is plain.
+/// `Inline` writes each `<` in text as `&lt;`, so each `<` it writes opens a tag. A `<br>` is
+/// passed on as a line break.
+const TagsDropped = struct {
+    out: *std.Io.Writer,
+    writer: std.Io.Writer = .{
+        .vtable = &.{ .drain = drain, .flush = std.Io.Writer.noopFlush },
+        .buffer = &.{},
+    },
+    /// How many bytes of the tag being read are past its `<`; null outside a tag.
+    tag_len: ?u32 = null,
+    /// The tag's first two bytes past its `<`.
+    tag_start: [2]u8 = undefined,
+
+    fn drain(
+        writer: *std.Io.Writer,
+        data: []const []const u8,
+        splat: usize,
+    ) std.Io.Writer.Error!usize {
+        const dropped: *TagsDropped = @fieldParentPtr("writer", writer);
+        std.debug.assert(data.len > 0);
+        var len: usize = 0;
+        for (data[0 .. data.len - 1]) |bytes| {
+            for (bytes) |byte| try dropped.pass(byte);
+            len += bytes.len;
+        }
+        const last = data[data.len - 1];
+        for (0..splat) |_| {
+            for (last) |byte| try dropped.pass(byte);
+        }
+        return len + last.len * splat;
+    }
+
+    fn pass(dropped: *TagsDropped, byte: u8) std.Io.Writer.Error!void {
+        const tag_len = dropped.tag_len orelse {
+            if (byte == '<') {
+                dropped.tag_len = 0;
+                return;
+            }
+            return dropped.out.writeByte(byte);
+        };
+        if (byte == '>') {
+            dropped.tag_len = null;
+            if (tag_len != 2) return;
+            if (!std.mem.eql(u8, &dropped.tag_start, "br")) return;
+            return dropped.out.writeByte('\n');
+        }
+        if (tag_len < dropped.tag_start.len) dropped.tag_start[tag_len] = byte;
+        dropped.tag_len = tag_len + 1;
+    }
+};
+
 /// The most links found on a line; past it, the rest of the line is text. `send` takes at most
 /// 16 KiB and the shortest web link, `link_shortest`, takes 13 bytes, so this finds every link
 /// `send` makes in any message of web links (`commands.zig` asserts it).
@@ -529,9 +620,10 @@ pub const link_shortest = "[x](http://a)";
 /// bounds the work.
 const link_depth_max = 32;
 
-/// A link on a line: `line[open]` is its `[`, `line[close]` its `]`, and it ends before
-/// `line[end]`, just after its `)`. Its address, `\` escapes still in it, is
-/// `line[url_start..url_end]`. `kept`: `send` writes it as a link; else it is text.
+/// A link or image on a line: `line[open]` is its `[`, after the `!` of an image,
+/// `line[close]` its `]`, and it ends before `line[end]`, just after its `)`. Its address, `\`
+/// escapes still in it, is `line[url_start..url_end]`. `kept`: `send` writes it as a link; else
+/// it is text.
 const Link = struct {
     open: u32,
     close: u32,
@@ -540,7 +632,13 @@ const Link = struct {
     url_end: u32,
     /// Its title's text, in `line`.
     title: ?TextSpan,
+    image: bool,
     kept: bool,
+
+    /// Where it starts: its `[`, or an image's `!`.
+    fn start(link: *const Link) u32 {
+        return link.open - @intFromBool(link.image);
+    }
 
     fn url(link: *const Link, line: []const u8) []const u8 {
         return line[link.url_start..link.url_end];
@@ -561,12 +659,25 @@ comptime {
     std.debug.assert(@sizeOf(Link) == 36);
 }
 
-/// Finds the links on `line` as CommonMark's "look for link or image" step does, into
-/// `buffer`, in the order they start. Brackets pair up, so link text may hold `[1]`; a code
-/// span or a `\` escape binds tighter than a bracket; and a link can't hold a link, so every
-/// `[` still open when a link is found is text, and a link's address is not searched. Every
-/// link CommonMark finds is listed, with `kept` set if `send` writes it as a link
-/// (`Link.sendable`), so that one it doesn't is written as text the same way.
+/// The links and images inside `link`'s text: those at the start of `after`, the links listed
+/// after it.
+fn linksInside(after: []const Link, link: Link) []const Link {
+    var count: u32 = 0;
+    while (count < after.len) : (count += 1) {
+        if (after[count].start() >= link.end) break;
+        std.debug.assert(after[count].end <= link.close);
+    }
+    return after[0..count];
+}
+
+/// Finds the links and images on `line` as CommonMark's "look for link or image" step does,
+/// into `buffer`, in the order they start. Brackets pair up, so link text may hold `[1]`; a
+/// code span or a `\` escape binds tighter than a bracket; and a link can't hold a link, so
+/// every `[` still open when a link is found is text, and a link's address is not searched.
+/// An image's text may hold links and images, and a link's text images; each is listed after
+/// the one that holds it. Every link CommonMark finds is listed, with `kept` set if `send`
+/// writes it as a link (`Link.sendable`), so that one it doesn't is written as text the same
+/// way.
 fn linksFind(
     line: []const u8,
     link_policy: LinkPolicy,
@@ -584,14 +695,16 @@ const LinksFind = struct {
     link_policy: LinkPolicy,
     links: *[link_count_max]Link,
     links_count: u32 = 0,
-    /// The `[` still open, outermost first.
+    /// The `[` and `![` still open, outermost first.
     openers: [link_depth_max]Opener = undefined,
     openers_count: u32 = 0,
     index: u32 = 0,
 
-    /// An open `[` and whether a link was found inside it, which makes it text.
+    /// An open `[`, whether it opens an image, after a `!`, and whether a link was found
+    /// inside it, which makes a `[` that opens no image text.
     const Opener = struct {
         index: u32,
+        image: bool,
         holds_link: bool,
     };
 
@@ -609,12 +722,16 @@ const LinksFind = struct {
                     // Past the limit, the rest of the line is text: a deeper link left unfound
                     // would let an outer `[` make a link around it.
                     if (find.openers_count == link_depth_max) return;
-                    find.openers[find.openers_count] = .{
-                        .index = find.index,
-                        .holds_link = false,
-                    };
-                    find.openers_count += 1;
+                    find.open(false);
+                },
+                '!' => {
+                    if (!std.mem.startsWith(u8, find.line[find.index..], "![")) {
+                        find.index += 1;
+                        continue;
+                    }
+                    if (find.openers_count == link_depth_max) return;
                     find.index += 1;
+                    find.open(true);
                 },
                 ']' => find.close(),
                 else => find.index += 1,
@@ -623,7 +740,20 @@ const LinksFind = struct {
         }
     }
 
-    /// A `]` at `index`: with the innermost open `[`, a link, or text.
+    /// A `[` at `index`.
+    fn open(find: *LinksFind, image: bool) void {
+        std.debug.assert(find.line[find.index] == '[');
+        std.debug.assert(find.openers_count < link_depth_max);
+        find.openers[find.openers_count] = .{
+            .index = find.index,
+            .image = image,
+            .holds_link = false,
+        };
+        find.openers_count += 1;
+        find.index += 1;
+    }
+
+    /// A `]` at `index`: with the innermost open `[`, a link or image, or text.
     fn close(find: *LinksFind) void {
         const close_index = find.index;
         find.index += 1;
@@ -631,19 +761,31 @@ const LinksFind = struct {
         if (find.openers_count == 0) return;
         find.openers_count -= 1;
         const opener = find.openers[find.openers_count];
-        if (opener.holds_link) return;
+        if (opener.holds_link) {
+            std.debug.assert(!opener.image);
+            return;
+        }
         var link = linksFindAt(find.line, .{ .open = opener.index, .close = close_index }) orelse
             return;
+        link.image = opener.image;
         link.kept = link.sendable(find.line, find.link_policy);
 
-        // Every `[` still open holds this link now, so none is a link; its address is not
-        // searched for brackets.
-        for (find.openers[0..find.openers_count]) |*outer| outer.holds_link = true;
-        // Each link starts after the one before ends, so they stay in order.
-        if (find.links_count > 0) {
-            std.debug.assert(find.links[find.links_count - 1].end <= link.open);
+        // Every `[` still open holds this link now, so none is a link; an image may hold one.
+        // Its address is not searched for brackets.
+        if (!link.image) {
+            for (find.openers[0..find.openers_count]) |*outer| {
+                if (!outer.image) outer.holds_link = true;
+            }
         }
-        find.links[find.links_count] = link;
+        // The links found since its `[` are inside it: it goes before them, so the list stays
+        // in the order links start.
+        var index = find.links_count;
+        while (index > 0) : (index -= 1) {
+            if (find.links[index - 1].start() < link.open) break;
+            std.debug.assert(find.links[index - 1].end <= link.close);
+            find.links[index] = find.links[index - 1];
+        }
+        find.links[index] = link;
         find.links_count += 1;
         // Full: the rest of the line is text, so no later link is found and none is missed.
         if (find.links_count == link_count_max) {
@@ -688,7 +830,8 @@ fn linksFindAt(line: []const u8, brackets: LinkBrackets) ?Link {
             .start = target_start + title.start,
             .end = target_start + title.end,
         } else null,
-        // `LinksFind.close` decides it by the link policy.
+        // `LinksFind.close` sets them.
+        .image = false,
         .kept = false,
     };
 }
@@ -788,7 +931,7 @@ const TextSpan = struct {
 /// CommonMark reads them: spaces or tabs; then `<…>` up to the first `>` with no `\` before
 /// it (no `<` or line break inside), or a bare address with no space or control character
 /// whose parentheses pair up or are escaped; then, after spaces or tabs, an optional title in
-/// `"…"`, `'…'` or `(…)`, which is dropped; then spaces or tabs and `)`.
+/// `"…"`, `'…'` or `(…)`; then spaces or tabs and `)`.
 fn linksFindTarget(text: []const u8) ?LinkTarget {
     const url_start = linksFindTargetSpaces(text, 0);
     const url = if (std.mem.startsWith(u8, text[url_start..], "<"))
@@ -1029,6 +1172,36 @@ fn expectInlineRoundTrip(line: []const u8, shown: []const u8) !void {
     defer back.deinit();
     try markdown.writeHtml(&back.writer, html.written());
     try std.testing.expectEqualStrings(shown, back.written());
+}
+
+test "writeInline sends an image as a link to it, with its alt text as plain text (D5)" {
+    const url = "https://z.example/a.png";
+    try expectInline(
+        "![foo](" ++ url ++ " \"title\")",
+        "<a href=\"" ++ url ++ "\" title=\"title\">foo</a>",
+    );
+    // Alt text is plain: its markup, links and images give only their text.
+    try expectInline("![foo *bar*](" ++ url ++ ")", "<a href=\"" ++ url ++ "\">foo bar</a>");
+    try expectInline(
+        "![foo [bar](https://z.example/b)](" ++ url ++ ")",
+        "<a href=\"" ++ url ++ "\">foo bar</a>",
+    );
+    try expectInline(
+        "![foo ![bar](https://z.example/b)](" ++ url ++ ")",
+        "<a href=\"" ++ url ++ "\">foo bar</a>",
+    );
+    try expectInline("![a\nb](" ++ url ++ ")", "<a href=\"" ++ url ++ "\">a\nb</a>");
+    // An image in a link's text is its alt text, as a link can't hold a link.
+    try expectInline(
+        "[![badge](" ++ url ++ ")](https://z.example/b)",
+        "<a href=\"https://z.example/b\">badge</a>",
+    );
+    try expectInline("My ![foo](" ++ url ++ ") x", "My <a href=\"" ++ url ++ "\">foo</a> x");
+    // An escaped `!` is text before a link.
+    try expectInline("\\![foo](" ++ url ++ ")", "!<a href=\"" ++ url ++ "\">foo</a>");
+    // No alt text, or an address `send` doesn't link to: text.
+    try expectInline("![](" ++ url ++ ")", "![](" ++ url ++ ")");
+    try expectInline("![foo](ftp://z.example/a)", "![foo](ftp://z.example/a)");
 }
 
 test "writeInline escapes everything typed" {

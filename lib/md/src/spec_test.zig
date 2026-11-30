@@ -19,13 +19,13 @@ const Example = struct {
 /// Why a listed example doesn't match: the plan's chunk that will make it match.
 const Reason = enum {
     a6_reference_definitions,
-    b2_escapes_breaks,
-    b3_autolinks,
     b4_links,
-    b5_images,
     b6_raw_html,
     /// A known limit: a space or punctuation past ASCII counts as a letter when marks pair.
     limit_unicode_flanking,
+    /// The owner's D5: an image is a link with its alt text, so one with none stays text, as
+    /// a link with no text does.
+    deliberate_d5_empty_alt,
     /// The owner's D14: an info string of more than one word is the code block's first line.
     deliberate_d14_info_string,
     /// `send` writes the spec's HTML exactly (`&#10;` is a line break character in the text),
@@ -41,17 +41,14 @@ const Listed = struct {
 const listed = [_]Listed{
     .{ .reason = .a6_reference_definitions, .examples = &.{
         33, 192, 193, 194, 195, 196, 198, 200, 201, 202, 203, 204, 205, 206,
-        207, 208, 210, 214, 215, 216, 217, 218, 317,
+        207, 208, 210, 214, 215, 216, 217, 218, 317, 573, 576, 577, 582, 583,
+        584, 585, 586, 587, 588, 589, 591, 592, 593,
     } },
     .{ .reason = .b4_links, .examples = &.{
-        23, 484, 487, 491, 494, 510, 517, 520, 524, 527, 528, 529, 530, 531,
-        532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542, 543, 544, 545,
-        549, 550, 553, 554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 564,
-        565, 566, 567, 568, 569, 570, 571,
-    } },
-    .{ .reason = .b5_images, .examples = &.{
-        572, 573, 574, 575, 576, 577, 578, 579, 580, 581, 582, 583, 584, 585,
-        586, 587, 588, 589, 591, 592, 593,
+        23, 484, 487, 491, 494, 510, 524, 527, 528, 529, 530, 531, 532, 533,
+        534, 535, 536, 537, 538, 539, 540, 541, 542, 543, 544, 545, 549, 550,
+        553, 554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 564, 565, 566,
+        567, 568, 569, 570, 571,
     } },
     .{ .reason = .b6_raw_html, .examples = &.{
         21, 31, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
@@ -68,6 +65,9 @@ const listed = [_]Listed{
     } },
     .{ .reason = .test_entity_line_break, .examples = &.{
         39,
+    } },
+    .{ .reason = .deliberate_d5_empty_alt, .examples = &.{
+        581,
     } },
 };
 
@@ -137,11 +137,19 @@ fn writeGot(writer: *std.Io.Writer, html: []const u8) std.Io.Writer.Error!void {
 }
 
 /// The spec's HTML as `send` writes it: Teams' tag names, code blocks as bare `<pre>`, no line
-/// breaks between blocks, and a line break in a paragraph as `<br>` (D2).
+/// breaks between blocks, a line break in a paragraph as `<br>` (D2), and an image as a link to
+/// it with its alt text, or its alt text alone in a link (D5).
 fn writeWanted(writer: *std.Io.Writer, html: []const u8) std.Io.Writer.Error!void {
     var index: u32 = 0;
     var in_pre = false;
+    var in_anchor = false;
     while (index < html.len) {
+        if (std.mem.startsWith(u8, html[index..], "<a ")) in_anchor = true;
+        if (std.mem.startsWith(u8, html[index..], "</a>")) in_anchor = false;
+        if (try writeWantedImage(writer, html[index..], in_anchor)) |len| {
+            index += len;
+            continue;
+        }
         if (wantedReplacement(html[index..])) |replacement| {
             try writer.writeAll(replacement.to);
             index += replacement.from_len;
@@ -166,6 +174,37 @@ fn writeWanted(writer: *std.Io.Writer, html: []const u8) std.Io.Writer.Error!voi
         if (wantedBeforeBlockTag(html[index..])) continue;
         try writer.writeAll("<br>");
     }
+}
+
+/// Writes an image that `html` starts with, as the spec writes one, `<img src="…" alt="…" />`
+/// with maybe a `title`, as `send` writes an image, and returns its length. Null if `html`
+/// starts with no such image, as raw HTML (D6) may not.
+fn writeWantedImage(
+    writer: *std.Io.Writer,
+    html: []const u8,
+    in_anchor: bool,
+) std.Io.Writer.Error!?u32 {
+    if (!std.mem.startsWith(u8, html, "<img src=\"")) return null;
+    const tag_end = std.mem.indexOfScalar(u8, html, '>') orelse return null;
+    if (!std.mem.endsWith(u8, html[0 .. tag_end + 1], " />")) return null;
+    const end = tag_end + 1 - " />".len;
+    const tag = html[0..end];
+    const alt = wantedAttribute(tag, "alt") orelse return null;
+    if (in_anchor) {
+        try writer.writeAll(alt);
+    } else {
+        try writer.print("<a href=\"{s}\"", .{wantedAttribute(tag, "src").?});
+        if (wantedAttribute(tag, "title")) |title| try writer.print(" title=\"{s}\"", .{title});
+        try writer.print(">{s}</a>", .{alt});
+    }
+    return @intCast(end + " />".len);
+}
+
+fn wantedAttribute(tag: []const u8, comptime name: []const u8) ?[]const u8 {
+    const start = (std.mem.indexOf(u8, tag, " " ++ name ++ "=\"") orelse return null) +
+        name.len + 3;
+    const end = std.mem.indexOfScalarPos(u8, tag, start, '"') orelse return null;
+    return tag[start..end];
 }
 
 const Replacement = struct {

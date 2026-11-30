@@ -335,9 +335,11 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ (a link title is kept), `<https://…>` and `<name@example.com>` as links to themselves,
 ++
-    \\ `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is
+    \\ `![alt](https://…)` as a link to the image named by its alt text, `# ` to `###### `
 ++
-    \\ needed) or a line of `=` or `-` under text, a line of three `-`, `*` or `_` as a rule, `- `,
+    \\ headings (the space is needed) or a line of `=` or `-` under text, a line of three
+++
+    \\ `-`, `*` or `_` as a rule, `- `,
 ++
     \\ `* ` or `+ ` lists and `1. ` or `1) ` numbered lists (another marker starts another list; a
 ++
@@ -903,9 +905,11 @@ const tools_list_expected =
 ++
     \\ (a link title is kept), `<https://…>` and `<name@example.com>` as links to themselves,
 ++
-    \\ `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is
+    \\ `![alt](https://…)` as a link to the image named by its alt text, `# ` to `###### `
 ++
-    \\ needed) or a line of `=` or `-` under text, a line of three `-`, `*` or `_` as a rule, `- `,
+    \\ headings (the space is needed) or a line of `=` or `-` under text, a line of three
+++
+    \\ `-`, `*` or `_` as a rule, `- `,
 ++
     \\ `* ` or `+ ` lists and `1. ` or `1) ` numbered lists (another marker starts another list; a
 ++
