@@ -200,7 +200,7 @@ pub fn process(emphasis: *Emphasis, chain: Chain) void {
         };
         // Past the limit, the runs left are text.
         if (emphasis.pair_count == pair_count_max) return;
-        emphasis.processPair(.{ .opener = opener, .closer = closer });
+        emphasis.processPair(.{ .opener_index = opener, .closer_index = closer });
         if (processSpent(run)) {
             closer_next = run.after;
             emphasis.remove(closer);
@@ -264,35 +264,35 @@ fn processOpenerFindAllowed(opener: *const Run, closer: *const Run) bool {
 
 /// Pairs `opener` and `closer`: two bytes of each make bold or strike, one italic. The runs
 /// between them are text from now on.
-fn processPair(emphasis: *Emphasis, runs: struct { opener: u32, closer: u32 }) void {
+fn processPair(emphasis: *Emphasis, runs: struct { opener_index: u32, closer_index: u32 }) void {
     std.debug.assert(emphasis.pair_count < pair_count_max);
-    const opener_run = &emphasis.runs[runs.opener];
-    const closer_run = &emphasis.runs[runs.closer];
-    std.debug.assert(opener_run.start < closer_run.start);
-    std.debug.assert(opener_run.byte == closer_run.byte);
-    const kind = processPairKind(opener_run, closer_run);
+    const opener = &emphasis.runs[runs.opener_index];
+    const closer = &emphasis.runs[runs.closer_index];
+    std.debug.assert(opener.start < closer.start);
+    std.debug.assert(opener.byte == closer.byte);
+    const kind = processPairKind(opener, closer);
     const used: u32 = if (kind == .italic) 1 else 2;
-    std.debug.assert(opener_run.len_left >= used);
-    std.debug.assert(closer_run.len_left >= used);
+    std.debug.assert(opener.len_left >= used);
+    std.debug.assert(closer.len_left >= used);
 
     const index = emphasis.pair_count;
     emphasis.pair_count += 1;
     // Opened later means further out, so it goes first.
-    emphasis.pairs[index] = .{ .kind = kind, .opens_next = opener_run.opens_first };
-    opener_run.opens_first = index;
+    emphasis.pairs[index] = .{ .kind = kind, .opens_next = opener.opens_first };
+    opener.opens_first = index;
     // Closed later means further out, so it goes last.
-    if (closer_run.closes_last) |last| {
+    if (closer.closes_last) |last| {
         emphasis.pairs[last].closes_next = index;
     } else {
-        closer_run.closes_first = index;
+        closer.closes_first = index;
     }
-    closer_run.closes_last = index;
+    closer.closes_last = index;
 
-    opener_run.len_left -= used;
-    closer_run.len_left -= used;
-    opener_run.after = runs.closer;
-    closer_run.before = runs.opener;
-    if (processSpent(opener_run)) emphasis.remove(runs.opener);
+    opener.len_left -= used;
+    closer.len_left -= used;
+    opener.after = runs.closer_index;
+    closer.before = runs.opener_index;
+    if (processSpent(opener)) emphasis.remove(runs.opener_index);
 }
 
 fn processPairKind(opener: *const Run, closer: *const Run) Kind {

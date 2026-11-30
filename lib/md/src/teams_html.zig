@@ -1253,23 +1253,33 @@ fn expectHtmlRoundTrip(html_in: []const u8) !void {
     try std.testing.expectEqualStrings(html_in, html_out.written());
 }
 
-test "two of the same mark side by side go back through send as one" {
+/// Writes `html_in` as `messages` shows it, sends that back, and expects `html_expected`.
+fn expectMarkdownRoundTrip(html_in: []const u8, html_expected: []const u8) !void {
     var shown: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer shown.deinit();
-    try markdown.writeHtml(&shown.writer, "<b>a</b><b>b</b> <i>c</i><i>d</i> <s>e</s><s>f</s>");
+    try markdown.writeHtml(&shown.writer, html_in);
+
     var html_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html_out.deinit();
     try writeInline(&html_out.writer, shown.written());
-    try std.testing.expectEqualStrings("<b>ab</b> <i>cd</i> <s>ef</s>", html_out.written());
+    try std.testing.expectEqualStrings(html_expected, html_out.written());
+}
 
-    const nested_in = "<b><i>a</i></b><b><i>b</i></b> <i><b>c</b></i><i><b>d</b></i>";
-    var nested_shown: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer nested_shown.deinit();
-    try markdown.writeHtml(&nested_shown.writer, nested_in);
-    var nested_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer nested_out.deinit();
-    try writeInline(&nested_out.writer, nested_shown.written());
-    try std.testing.expectEqualStrings("<b><i>ab</i></b> <i><b>cd</b></i>", nested_out.written());
+test "italic beside a letter goes back through send as italic" {
+    try expectMarkdownRoundTrip("<i>a</i>b x<i>c</i>", "<i>a</i>b x<i>c</i>");
+    try expectMarkdownRoundTrip("<b><i>a</i></b><b>b</b>", "<b><i>a</i>b</b>");
+}
+
+test "two of the same mark side by side go back through send as one" {
+    try expectHtmlRoundTrip("<b>ab</b>");
+    try expectMarkdownRoundTrip(
+        "<b>a</b><b>b</b> <i>c</i><i>d</i> <s>e</s><s>f</s>",
+        "<b>ab</b> <i>cd</i> <s>ef</s>",
+    );
+    try expectMarkdownRoundTrip(
+        "<b><i>a</i></b><b><i>b</i></b> <i><b>c</b></i><i><b>d</b></i>",
+        "<b><i>ab</i></b> <i><b>cd</b></i>",
+    );
 }
 
 test "a link messages shows goes back through send as the same link" {

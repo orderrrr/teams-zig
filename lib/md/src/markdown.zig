@@ -30,18 +30,76 @@ const Mark = enum {
     code,
     link,
 
-    /// The opening marker; for bold, italic and strike, the closing one too. Code's markers are
-    /// backtick runs, written by `Output.writeMarker`.
+    /// The opening marker; for bold and strike, the closing one too. Code's markers are backtick
+    /// runs and italic's `_` or `*`, written by `Output.writeMarker`.
     fn marker(mark: Mark) []const u8 {
         return switch (mark) {
             .bold => "**",
-            .italic => "_",
+            .italic => unreachable,
             .strike => "~~",
             .code => unreachable,
             .link => "[",
         };
     }
 };
+
+/// Whether CommonMark reads `byte` as part of a word: not a space or ASCII punctuation.
+fn byteInWord(byte: u8) bool {
+    if (std.ascii.isWhitespace(byte)) return false;
+    return !std.ascii.isPunctuation(byte);
+}
+
+/// Whether, in `after`, the HTML after an italic's opening tag, a word follows at once where
+/// the italic closes, as in `<i>a</i>b`. After its closing tag, other marks' tags write
+/// markers, which are punctuation, unless a mark closes and opens again before any text and so
+/// goes on (`Output.tagMarkOpenGoesOn`), as italic itself may.
+fn tagMarkOpenItalicWordAfter(after: []const u8) bool {
+    var reader: html.Reader = .{ .rest = after };
+    var depth: u32 = 0;
+    var closed = false;
+    // Marks closed after the italic, whose closers would write unless they go on.
+    var closers: std.EnumSet(Mark) = .empty;
+    while (reader.next()) |token| switch (token) {
+        .tag => |next_tag| {
+            const mark = tagMark(&next_tag) orelse continue;
+            if (!closed) {
+                if (mark != .italic) continue;
+                if (!next_tag.closing) {
+                    depth += 1;
+                    continue;
+                }
+                if (depth == 0) {
+                    closed = true;
+                    continue;
+                }
+                depth -= 1;
+                continue;
+            }
+            if (next_tag.closing) {
+                closers.insert(mark);
+                continue;
+            }
+            if (mark == .italic) {
+                if (closers.count() == 0) closed = false;
+                continue;
+            }
+            if (!closers.contains(mark)) return false;
+            closers.remove(mark);
+        },
+        .text => |run| if (closed) return tagMarkOpenItalicWordAfterText(closers, run[0]),
+        .entity => |replacement| {
+            if (closed) return tagMarkOpenItalicWordAfterText(closers, replacement[0]);
+        },
+    };
+    return false;
+}
+
+/// Whether the italic's closer is followed by a word: by `byte` itself, with no other mark's
+/// closer between.
+fn tagMarkOpenItalicWordAfterText(closers: std.EnumSet(Mark), byte: u8) bool {
+    if (closers.count() > 0) return false;
+    return byteInWord(byte);
+}
 
 /// The mark a tag opens or closes, or null for tags that aren't inline markup. Underline has
 /// no Markdown form, so it stays plain.
@@ -88,8 +146,15 @@ const Output = struct {
     /// Bold, italic and strike closed with their opener written, innermost first, whose closers
     /// wait for what comes next: if the same mark opens again first, as in `<b>a</b><b>b</b>`,
     /// it goes on, so `**ab**` shows, not `**a****b**`, which reads back as one bold `a****b`.
-    marks_closing: [mark_count]MarkClosing = undefined,
-    marks_closing_count: u8 = 0,
+    closers_pending: [mark_count]Closer = undefined,
+    closers_pending_count: u8 = 0,
+    /// The last thing written is a letter, a digit or a byte past ASCII, which CommonMark
+    /// reads as part of a word.
+    word_before: bool = false,
+    /// The open italic's text is followed at once by a word, so its closer would sit in one.
+    italic_word_after: bool = false,
+    /// The open italic is written `*`, as `_` can't open or close inside a word: `*a*b`.
+    italic_star: bool = false,
     /// The open link's target, still entity-encoded, borrowed from the content.
     link_href: []const u8 = "",
     /// How many backticks fence the open code: one more than its longest run, so none inside
@@ -130,9 +195,11 @@ const Output = struct {
 
     const mark_count = std.enums.values(Mark).len;
 
-    /// A closer waiting in `marks_closing`, and whether a space from inside the mark was owed
+    const Side = enum { opening, closing };
+
+    /// A closer waiting in `closers_pending`, and whether a space from inside the mark was owed
     /// when it closed: the mark may go on over that space, but not over one after it.
-    const MarkClosing = struct {
+    const Closer = struct {
         mark: Mark,
         space_pending: bool,
     };
@@ -157,6 +224,7 @@ const Output = struct {
                 try output.textWord(word);
             }
             output.wroteText();
+            output.word_before = byteInWord(word[word.len - 1]);
             // A word followed by whitespace owes a space.
             output.space_pending = words.index < run.len;
         }
@@ -208,6 +276,7 @@ const Output = struct {
         // Inside a link, `<` gets its `\` here, like typed text.
         try output.textWord(replacement);
         output.wroteText();
+        output.word_before = byteInWord(replacement[replacement.len - 1]);
     }
 
     /// The next text starts its line, with only the line's prefix before it: no text and no
@@ -317,36 +386,42 @@ const Output = struct {
         }
         // `tag` closes code before a link opens, so no code span overlaps a link.
         if (mark == .link) std.debug.assert(output.markIndex(.code) == null);
-        if (output.tagMarkOpenGoesOn(mark)) return;
+        const goes_on = output.tagMarkOpenGoesOn(mark);
+        if (goes_on) {
+            // Its opener is written and its closer never will be.
+            std.debug.assert(!output.marks_written.contains(mark));
+            output.closers_pending_count -= 1;
+            output.marks_written.insert(mark);
+        }
         std.debug.assert(output.marks_open_count < mark_count);
         output.marks_open[output.marks_open_count] = mark;
         output.marks_open_count += 1;
+        if (goes_on) return;
         switch (mark) {
+            .italic => output.italic_word_after = tagMarkOpenItalicWordAfter(after),
             .link => output.link_href = html_tag.attribute("href") orelse "",
             .code => output.code_ticks = tagMarkOpenCodeTicks(after),
-            .bold, .italic, .strike => {},
+            .bold, .strike => {},
         }
     }
 
     /// Whether `mark` goes on instead of opening: its closer is the outermost waiting, no mark
-    /// opened since, so the markers can't cross, and no space or line break came between the
-    /// two marks.
-    fn tagMarkOpenGoesOn(output: *Output, mark: Mark) bool {
-        if (output.marks_closing_count == 0) return false;
-        const closing = output.marks_closing[output.marks_closing_count - 1];
-        if (closing.mark != mark) return false;
+    /// opened since, so the markers can't cross, and no space came between the two marks.
+    fn tagMarkOpenGoesOn(output: *const Output, mark: Mark) bool {
+        std.debug.assert(output.markIndex(mark) == null);
+        if (output.closers_pending_count == 0) return false;
+        const closer = output.closers_pending[output.closers_pending_count - 1];
+        std.debug.assert(closer.mark != .code);
+        std.debug.assert(closer.mark != .link);
+        if (closer.mark != mark) return false;
         if (output.space_pending) {
-            if (!closing.space_pending) return false;
+            if (!closer.space_pending) return false;
         }
-        if (output.breaks_pending != .none) return false;
+        // `endLine` writes waiting closers before it owes a line break.
+        std.debug.assert(output.breaks_pending == .none);
         for (output.marks_open[0..output.marks_open_count]) |open| {
             if (!output.marks_written.contains(open)) return false;
         }
-        output.marks_closing_count -= 1;
-        std.debug.assert(output.marks_open_count < mark_count);
-        output.marks_open[output.marks_open_count] = mark;
-        output.marks_open_count += 1;
-        output.marks_written.insert(mark);
         return true;
     }
 
@@ -356,7 +431,6 @@ const Output = struct {
             std.debug.assert(!output.marks_written.contains(mark));
             return;
         };
-        const innermost = index == output.marks_open_count - 1;
         const open = output.marks_open[0..output.marks_open_count];
         std.mem.copyForwards(Mark, open[index..], open[index + 1 ..]);
         output.marks_open_count -= 1;
@@ -364,22 +438,41 @@ const Output = struct {
         if (!output.marks_written.contains(mark)) return;
         output.marks_written.remove(mark);
         switch (mark) {
-            .bold, .italic, .strike => if (innermost) {
-                std.debug.assert(output.marks_closing_count < mark_count);
-                output.marks_closing[output.marks_closing_count] = .{
+            // It was the innermost open mark: its closer may wait.
+            .bold, .italic, .strike => if (index == output.marks_open_count) {
+                std.debug.assert(output.closers_pending_count < mark_count);
+                output.closers_pending[output.closers_pending_count] = .{
                     .mark = mark,
                     .space_pending = output.space_pending,
                 };
-                output.marks_closing_count += 1;
+                output.closers_pending_count += 1;
                 return;
             },
             .code, .link => {},
         }
-        try output.flushClosers();
+        try output.writeClosers();
+        try output.closeMarkInner(index);
         if (mark != .link) return output.writeMarker(mark, .closing);
+        output.word_before = false;
         try output.writer.writeAll("](<");
         try output.closeMarkLinkTarget();
         try output.writer.writeAll(">)");
+    }
+
+    /// Closes the written marks that opened inside a mark closing early, from `marks_open[index]`
+    /// on, innermost first, so markers don't cross, as in `<b><i>a</b>c</i>`; they reopen with
+    /// the next text, as after a line end. A link stays open: its text can't be split.
+    fn closeMarkInner(output: *Output, index: u8) std.Io.Writer.Error!void {
+        std.debug.assert(index <= output.marks_open_count);
+        var inner = output.marks_open_count;
+        while (inner > index) {
+            inner -= 1;
+            const mark = output.marks_open[inner];
+            if (mark == .link) return;
+            if (!output.marks_written.contains(mark)) continue;
+            try output.writeMarker(mark, .closing);
+            output.marks_written.remove(mark);
+        }
     }
 
     /// The link's target, decoded, inside `<…>`. There CommonMark reads `<`, `>`, `\`, `&`
@@ -405,7 +498,7 @@ const Output = struct {
     /// Ends the current line if it holds text. Written marks close here, newest first, and
     /// reopen with the next text, since Markdown markup doesn't span lines. A link stays open.
     fn endLine(output: *Output) std.Io.Writer.Error!void {
-        try output.flushClosers();
+        try output.writeClosers();
         if (!output.line_has_text) return;
         var index = output.marks_open_count;
         while (index > 0) {
@@ -587,7 +680,7 @@ const Output = struct {
             const mark = output.marks_open[output.marks_open_count - 1];
             try output.closeMark(mark);
         }
-        try output.flushClosers();
+        try output.writeClosers();
         std.debug.assert(output.marks_written.count() == 0);
     }
 
@@ -605,6 +698,8 @@ const Output = struct {
     /// Writes the line breaks or space owed before the next text, with each new line's prefix.
     fn flushSpacing(output: *Output) std.Io.Writer.Error!void {
         defer output.space_pending = false;
+        if (output.space_pending) output.word_before = false;
+        if (output.breaks_pending != .none) output.word_before = false;
         if (output.at_start) {
             output.at_start = false;
             output.breaks_pending = .none;
@@ -635,7 +730,7 @@ const Output = struct {
     /// Writes what's owed before the next text: waiting closers, line breaks or a space, then
     /// pending openers.
     fn flush(output: *Output) std.Io.Writer.Error!void {
-        try output.flushClosers();
+        try output.writeClosers();
         try output.flushSpacing();
         for (output.marks_open[0..output.marks_open_count]) |mark| {
             if (output.marks_written.contains(mark)) continue;
@@ -644,12 +739,24 @@ const Output = struct {
         }
     }
 
-    /// Writes the closers waiting in `marks_closing`, innermost first.
-    fn flushClosers(output: *Output) std.Io.Writer.Error!void {
-        for (output.marks_closing[0..output.marks_closing_count]) |closing| {
-            try output.writeMarker(closing.mark, .closing);
+    /// Writes the closers waiting in `closers_pending`, innermost first.
+    fn writeClosers(output: *Output) std.Io.Writer.Error!void {
+        for (output.closers_pending[0..output.closers_pending_count]) |closer| {
+            std.debug.assert(closer.mark != .code);
+            std.debug.assert(closer.mark != .link);
+            try output.writeMarker(closer.mark, .closing);
         }
-        output.marks_closing_count = 0;
+        output.closers_pending_count = 0;
+    }
+
+    /// Italic is `*` if a word is right outside it on either side, else `_`: CommonMark won't
+    /// read `_` that opens or closes inside a word.
+    fn writeMarkerItalic(output: *Output, side: Side) std.Io.Writer.Error!void {
+        if (side == .opening) {
+            output.italic_star = output.italic_word_after;
+            if (output.word_before) output.italic_star = true;
+        }
+        try output.writer.writeByte(if (output.italic_star) '*' else '_');
     }
 
     /// Code with a backtick inside gets a space inside each end of its run, which Markdown drops,
@@ -657,10 +764,12 @@ const Output = struct {
     fn writeMarker(
         output: *Output,
         mark: Mark,
-        side: enum { opening, closing },
+        side: Side,
     ) std.Io.Writer.Error!void {
         // A link's closer carries its target, so `closeMark` writes it.
         if (mark == .link) std.debug.assert(side == .opening);
+        defer output.word_before = false;
+        if (mark == .italic) return output.writeMarkerItalic(side);
         if (mark != .code) return output.writer.writeAll(mark.marker());
         std.debug.assert(output.code_ticks >= 1);
         std.debug.assert(output.code_ticks <= code_ticks_max);
@@ -836,7 +945,6 @@ test "writeHtml joins two of the same mark side by side, so they read back as on
     try expectMarkdown("<b><s>x</s></b><b><s>y</s></b>", "**~~xy~~**");
     try expectMarkdown("<b>a</b><u><b>b</b></u>", "**ab**");
     try expectMarkdown("<b>a</b><span></span><b>b</b>", "**ab**");
-    try expectMarkdown("<b><i>a</i></b><b>b</b>", "**_a_b**");
     // A mark opened between them keeps them apart, so markers don't cross.
     try expectMarkdown("<b>a</b><i><b>b</b></i>", "**a**_**b**_");
     // A space inside the first mark stays inside: `<i>a </i><i>b</i>` is one italic.
@@ -845,6 +953,22 @@ test "writeHtml joins two of the same mark side by side, so they read back as on
     try expectMarkdown("<b>a</b> <b>b</b>", "**a** **b**");
     // Code spans side by side already read back as two.
     try expectMarkdown("<code>a</code><code>b</code>", "`a``b`");
+}
+
+test "writeHtml closes the marks inside a mark that closes early, so markers don't cross" {
+    try expectMarkdown("<b><i>a</b>c</i>", "**_a_**_c_");
+    try expectMarkdown("<s><i>a</i><span></span><i></s>b</i>", "~~_a_~~_b_");
+}
+
+test "writeHtml writes italic beside a letter or digit as *, which CommonMark reads in a word" {
+    try expectMarkdown("<i>a</i>b", "*a*b");
+    try expectMarkdown("b<i>a</i>", "b*a*");
+    try expectMarkdown("x<em>a</em>2", "x*a*2");
+    // Bold's `**` comes between: punctuation, so `_` closes.
+    try expectMarkdown("<i>a</i><b>b</b>c", "_a_**b**c");
+    // Beside a space, punctuation or nothing, it stays `_`.
+    try expectMarkdown("<i>a</i> b, (<i>c</i>).", "_a_ b, (_c_).");
+    try expectMarkdown("<b><i>a</i></b><b>b</b>", "***a*b**");
 }
 
 test "writeHtml fences code holding backticks with a longer run" {
