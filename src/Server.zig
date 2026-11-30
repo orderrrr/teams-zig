@@ -331,9 +331,11 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ unclosed one runs to the end), lines indented four spaces as code (after a blank line if they
 ++
-    \\ follow text), `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is
+    \\ follow text), `[text](https://…)`, `[text](<https://…>)`, `http` or `mailto:` links
 ++
-    \\ dropped), `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is
+    \\ (a link title is dropped), `<https://…>` and `<name@example.com>` as links to themselves,
+++
+    \\ `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is
 ++
     \\ needed) or a line of `=` or `-` under text, a line of three `-`, `*` or `_` as a rule, `- `,
 ++
@@ -897,9 +899,11 @@ const tools_list_expected =
 ++
     \\ unclosed one runs to the end), lines indented four spaces as code (after a blank line if they
 ++
-    \\ follow text), `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is
+    \\ follow text), `[text](https://…)`, `[text](<https://…>)`, `http` or `mailto:` links
 ++
-    \\ dropped), `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is
+    \\ (a link title is dropped), `<https://…>` and `<name@example.com>` as links to themselves,
+++
+    \\ `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is
 ++
     \\ needed) or a line of `=` or `-` under text, a line of three `-`, `*` or `_` as a rule, `- `,
 ++

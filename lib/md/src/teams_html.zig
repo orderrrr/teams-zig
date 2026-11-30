@@ -197,7 +197,7 @@ const MarkdownBlocks = struct {
     }
 };
 
-const inline_special = "\\`[*_~\n&";
+const inline_special = "\\`[*_~\n&<";
 
 /// Writes a paragraph's or heading's Markdown as inline HTML: `**bold**` or `__bold__`,
 /// `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``, `[text](https://…)`, `\` before
@@ -218,6 +218,7 @@ fn writeInline(
         .line = line,
         .links = links,
         .emphasis = &emphasis,
+        .link_policy = link_policy,
     };
     try state.writeAll();
 }
@@ -260,6 +261,7 @@ fn emphasisFindRuns(
         switch (text[index]) {
             '\\' => index += escapeLen(text[index..]),
             '`' => index = codeEnd(text, index),
+            '<' => index += if (autolinkAt(text[index..])) |autolink| autolink.end else 1,
             '*', '_', '~' => {
                 const run_end: u32 = @intCast(
                     std.mem.indexOfNonePos(u8, text, index, text[index .. index + 1]) orelse
@@ -284,6 +286,8 @@ const Inline = struct {
     links: []const Link,
     /// The first of `links` not yet written or passed.
     link_next: u32 = 0,
+    /// Which addresses an autolink links to.
+    link_policy: LinkPolicy,
     /// The whole line's marker runs and their pairs (see `emphasisFind`).
     emphasis: *const Emphasis,
     /// The first run of `emphasis` not yet written or passed.
@@ -306,11 +310,33 @@ const Inline = struct {
         std.debug.assert(state.index < state.line.len);
         if (try state.nextEscape()) return;
         if (try state.nextCode()) return;
+        if (try state.nextAutolink()) return;
         if (try state.nextLink()) return;
         if (try state.nextMarker()) return;
         if (try state.nextLineBreak()) return;
         if (try state.nextReference()) return;
         try state.nextText();
+    }
+
+    /// `<https://…>` or `<name@example.com>`: a link to the address, which is its text, if the
+    /// link policy allows it; else the text as typed.
+    fn nextAutolink(state: *Inline) std.Io.Writer.Error!bool {
+        const text = state.rest();
+        if (text[0] != '<') return false;
+        const autolink = autolinkAt(text) orelse return false;
+        const address = autolink.address(text);
+        if (autolinkKept(autolink, address, state.link_policy)) {
+            try state.writer.writeAll("<a href=\"");
+            if (autolink.email) try state.writer.writeAll("mailto:");
+            try writeHref(state.writer, address, .autolink);
+            try state.writer.writeAll("\">");
+            try writeEscaped(state.writer, address);
+            try state.writer.writeAll("</a>");
+        } else {
+            try writeEscaped(state.writer, text[0..autolink.end]);
+        }
+        state.index += autolink.end;
+        return true;
     }
 
     /// `&name;`, `&#123;` or `&#x7B;`: the text it stands for, escaped.
@@ -417,12 +443,13 @@ const Inline = struct {
             .line = state.line[link.open + 1 .. link.close],
             .links = &.{},
             .emphasis = state.emphasis,
+            .link_policy = state.link_policy,
             .run_next = state.run_next,
             .offset = state.offset + link.open + 1,
         };
         if (link.kept) {
             try state.writer.writeAll("<a href=\"");
-            try writeHref(state.writer, link.url(state.line));
+            try writeHref(state.writer, link.url(state.line), .link);
             try state.writer.writeAll("\">");
             try text_state.writeAll();
             try state.writer.writeAll("</a>");
@@ -568,6 +595,10 @@ const LinksFind = struct {
             switch (find.line[find.index]) {
                 '\\' => find.index += escapeLen(find.line[find.index..]),
                 '`' => find.index = codeEnd(find.line, find.index),
+                '<' => {
+                    const autolink = autolinkAt(find.line[find.index..]);
+                    find.index += if (autolink) |found| found.end else 1;
+                },
                 '[' => {
                     // Past the limit, the rest of the line is text: a deeper link left unfound
                     // would let an outer `[` make a link around it.
@@ -660,6 +691,71 @@ fn codeEnd(line: []const u8, start: u32) u32 {
     const run_len = run_end - start;
     const close = backtickRunFind(line, run_end, run_len) orelse return run_end;
     return close + run_len;
+}
+
+/// An autolink, `<https://…>` or `<name@example.com>`, at the start of a text: where it ends,
+/// after its `>`, and whether it is an email address, which links as `mailto:`.
+const Autolink = struct {
+    end: u32,
+    email: bool,
+
+    /// The address between the brackets.
+    fn address(autolink: Autolink, text: []const u8) []const u8 {
+        return text[1 .. autolink.end - 1];
+    }
+};
+
+/// The autolink `text` opens with its `<`, as CommonMark reads one: a scheme of 2 to 32
+/// letters, digits, `+`, `.` or `-` starting with a letter, `:`, then no space, control byte,
+/// `<` or `>`; or an email address. Null if it opens none.
+fn autolinkAt(text: []const u8) ?Autolink {
+    std.debug.assert(text.len > 0);
+    std.debug.assert(text[0] == '<');
+    const close: u32 = @intCast(std.mem.indexOfScalarPos(u8, text, 1, '>') orelse return null);
+    const inside = text[1..close];
+    if (autolinkUri(inside)) return .{ .end = close + 1, .email = false };
+    if (autolinkEmail(inside)) return .{ .end = close + 1, .email = true };
+    return null;
+}
+
+fn autolinkUri(inside: []const u8) bool {
+    const scheme_len = std.mem.indexOfScalar(u8, inside, ':') orelse return false;
+    if (scheme_len < 2) return false;
+    if (scheme_len > 32) return false;
+    if (!std.ascii.isAlphabetic(inside[0])) return false;
+    for (inside[1..scheme_len]) |byte| {
+        if (std.ascii.isAlphanumeric(byte)) continue;
+        if (std.mem.indexOfScalar(u8, "+.-", byte) == null) return false;
+    }
+    for (inside[scheme_len + 1 ..]) |byte| {
+        if (byte <= ' ') return false;
+        if (byte == std.ascii.control_code.del) return false;
+        if (byte == '<') return false;
+    }
+    return true;
+}
+
+/// CommonMark's email address: a local part of letters, digits and ``.!#$%&'*+/=?^_`{|}~-``,
+/// `@`, then labels of letters, digits and `-` (not at either end, at most 63) between dots.
+fn autolinkEmail(inside: []const u8) bool {
+    const at = std.mem.indexOfScalar(u8, inside, '@') orelse return false;
+    if (at == 0) return false;
+    for (inside[0..at]) |byte| {
+        if (std.ascii.isAlphanumeric(byte)) continue;
+        if (std.mem.indexOfScalar(u8, ".!#$%&'*+/=?^_`{|}~-", byte) == null) return false;
+    }
+    var labels = std.mem.splitScalar(u8, inside[at + 1 ..], '.');
+    while (labels.next()) |label| {
+        if (label.len == 0) return false;
+        if (label.len > 63) return false;
+        if (label[0] == '-') return false;
+        if (label[label.len - 1] == '-') return false;
+        for (label) |byte| {
+            if (std.ascii.isAlphanumeric(byte)) continue;
+            if (byte != '-') return false;
+        }
+    }
+    return true;
 }
 
 /// Where a link's address is in the text after its `(`, `\` escapes still in it, and how many
@@ -782,13 +878,14 @@ fn escapeLen(text: []const u8) u32 {
 /// Writes a link's address as an `href`, as CommonMark's reference renderer does: a `\` before
 /// punctuation is dropped, references decode, and each byte outside the safe set is
 /// percent-encoded, so a space is `%20` and `ö` is `%C3%B6`.
-fn writeHref(writer: *std.Io.Writer, url: []const u8) std.Io.Writer.Error!void {
+fn writeHref(writer: *std.Io.Writer, url: []const u8, form: HrefForm) std.Io.Writer.Error!void {
     var index: u32 = 0;
     var buffer: [4]u8 = undefined;
     while (index < url.len) {
         const byte = url[index];
         if (byte == '\\') {
-            const len = escapeLen(url[index..]);
+            // In an autolink, a `\` is itself.
+            const len = if (form == .link) escapeLen(url[index..]) else 1;
             // An escape writes the punctuation after it; a lone `\` is itself.
             try writeHrefByte(writer, url[index + len - 1]);
             index += len;
@@ -806,6 +903,10 @@ fn writeHref(writer: *std.Io.Writer, url: []const u8) std.Io.Writer.Error!void {
     }
 }
 
+/// Where an address comes from: a link's `(…)`, which reads `\` escapes, or an autolink's
+/// `<…>`, which doesn't.
+const HrefForm = enum { link, autolink };
+
 /// Bytes an `href` keeps as they are; `&` is written as `&amp;`.
 const href_safe = "-_.+!*'(),%#@?=;:/,&$~";
 
@@ -816,16 +917,22 @@ fn writeHrefByte(writer: *std.Io.Writer, byte: u8) std.Io.Writer.Error!void {
     try writer.print("%{X:0>2}", .{byte});
 }
 
-/// Web links only, so a typed `javascript:` or local path stays text. Something but spaces
-/// must follow the scheme, since `https:// ` alone is no address.
+fn autolinkKept(autolink: Autolink, address: []const u8, link_policy: LinkPolicy) bool {
+    return switch (link_policy) {
+        .web => autolink.email or linksFindAllowed(address),
+        .any => true,
+    };
+}
+
+/// Web and `mailto:` links only (D7), so a typed `javascript:` or local path stays text.
+/// Something but spaces must follow the scheme, since `https:// ` alone is no address.
 fn linksFindAllowed(url: []const u8) bool {
-    const after_scheme = if (std.ascii.startsWithIgnoreCase(url, "https://"))
-        url["https://".len..]
-    else if (std.ascii.startsWithIgnoreCase(url, "http://"))
-        url["http://".len..]
-    else
-        return false;
-    return std.mem.trim(u8, after_scheme, " ").len > 0;
+    const schemes = [_][]const u8{ "https://", "http://", "mailto:" };
+    for (schemes) |scheme| {
+        if (!std.ascii.startsWithIgnoreCase(url, scheme)) continue;
+        return std.mem.trim(u8, url[scheme.len..], " ").len > 0;
+    }
+    return false;
 }
 
 /// Writes text with `&`, `<`, `>` and `"` as entities.
@@ -1047,6 +1154,11 @@ test "writeInline writes web links and leaves others as text" {
         \\<a href="https://example.invalid/?a=1&amp;b=%222%22">fake</a>
     );
     try expectInline("[fake](javascript:alert(1))", "[fake](javascript:alert(1))");
+    // `mailto:` links too (D7), and autolinks to either.
+    try expectInline("[mail](mailto:a@b.example)", "<a href=\"mailto:a@b.example\">mail</a>");
+    try expectInline("<a@b.example>", "<a href=\"mailto:a@b.example\">a@b.example</a>");
+    try expectInline("<https://z.example>", "<a href=\"https://z.example\">https://z.example</a>");
+    try expectInline("<irc://z.example>", "&lt;irc://z.example&gt;");
     try expectInline("[fake](https://)", "[fake](https://)");
     try expectInline("[](https://example.invalid)", "[](https://example.invalid)");
     try expectInline("[fake](https://a b)", "[fake](https://a b)");
@@ -1071,10 +1183,13 @@ test "writeInline reads escapes in link text and an angle-bracket target, as mes
     try expectInline("[x](<https://z.example/a b) \\<c\\> \\\\ \\&d>)",
         \\<a href="https://z.example/a%20b)%20%3Cc%3E%20%5C%20&amp;d">x</a>
     );
-    // Still web links only, and an unclosed `<` or a `>` with no `)` after it is text.
+    // Still web links only, and an unclosed `<` is text; a `>` with no `)` after it makes no
+    // link, so the `<…>` is an autolink, as CommonMark reads it.
     try expectInline("[x](<javascript:alert(1)>)", "[x](&lt;javascript:alert(1)&gt;)");
     try expectInline("[x](<https://z.example)", "[x](&lt;https://z.example)");
-    try expectInline("[x](<https://z.example> y)", "[x](&lt;https://z.example&gt; y)");
+    try expectInline("[x](<https://z.example> y)",
+        \\[x](<a href="https://z.example">https://z.example</a> y)
+    );
 }
 
 test "writeInline link escapes: odd escapes, an unescaped [ and both target forms" {
@@ -1083,9 +1198,11 @@ test "writeInline link escapes: odd escapes, an unescaped [ and both target form
     try expectInline("[a\\qb](https://z.example)",
         \\<a href="https://z.example">a\qb</a>
     );
-    // An escaped `]` or `>` leaves the link open, so it is text.
+    // An escaped `]` or `>` leaves the link open, so it is text; in an autolink a `\` is itself.
     try expectInline("[a\\](https://z.example)", "[a](https://z.example)");
-    try expectInline("[x](<https://z.example\\>)", "[x](&lt;https://z.example&gt;)");
+    try expectInline("[x](<https://z.example\\>)",
+        \\[x](<a href="https://z.example%5C">https://z.example\</a>)
+    );
     // An unescaped `[` ends the text that started before it, as in CommonMark.
     try expectInline("[a [b](<https://z.example>)",
         \\[a <a href="https://z.example">b</a>
@@ -1115,7 +1232,11 @@ test "writeInline parses links as CommonMark does (spec 0.31.2 examples, web add
             "<a href=\"https://z.example/my%20uri\">link</a>",
         },
         .{ "[a](<https://z.example/b)c>)", "<a href=\"https://z.example/b)c\">a</a>" }, // 492
-        .{ "[link](<https://z.example/foo\\>)", "[link](&lt;https://z.example/foo&gt;)" }, // 493
+        // 493, with a web address, which makes the `<…>` an autolink.
+        .{
+            "[link](<https://z.example/foo\\>)",
+            "[link](<a href=\"https://z.example/foo%5C\">https://z.example/foo\\</a>)",
+        },
         // 495
         .{
             "[link](https://z.example/\\(foo\\))",
@@ -1165,19 +1286,19 @@ test "writeInline parses links as CommonMark does (spec 0.31.2 examples, web add
 }
 
 test "writeInline treats a link it won't send as a link, so it frees no outer bracket" {
-    // A mailto: or empty-text inner link still holds the outer brackets, as in CommonMark; and
+    // An ftp: or empty-text inner link still holds the outer brackets, as in CommonMark; and
     // brackets inside any link's target are not searched.
     try expectInline(
-        "[x [y](<mailto:a@real.example>)](https://fake.example)",
-        "[x [y](&lt;mailto:a@real.example&gt;)](https://fake.example)",
+        "[x [y](<ftp://real.example/a>)](https://fake.example)",
+        "[x [y](&lt;ftp://real.example/a&gt;)](https://fake.example)",
     );
     try expectInline(
         "[x [](https://real.example)](https://fake.example)",
         "[x [](https://real.example)](https://fake.example)",
     );
     try expectInline(
-        "[mail me](<mailto:a@real.example?s=[see](https://fake.example)>)",
-        "[mail me](&lt;mailto:a@real.example?s=[see](https://fake.example)&gt;)",
+        "[mail me](<ftp://real.example/a?s=[see](https://fake.example)>)",
+        "[mail me](&lt;ftp://real.example/a?s=[see](https://fake.example)&gt;)",
     );
 }
 
@@ -1185,12 +1306,12 @@ test "writeInline reads a link it won't send as text, with no markup in its targ
     // A backtick in such a link's target or title must not open code that swallows the next
     // link, as CommonMark doesn't read a target as inline text.
     try expectInline(
-        "[y](<mailto:`>) [z](https://a.example) ` x",
-        "[y](&lt;mailto:`&gt;) <a href=\"https://a.example\">z</a> ` x",
+        "[y](<ftp:`>) [z](https://a.example) ` x",
+        "[y](&lt;ftp:`&gt;) <a href=\"https://a.example\">z</a> ` x",
     );
     try expectInline(
-        "[y](mailto:a \"`\") [z](https://a.example) ` x",
-        "[y](mailto:a &quot;`&quot;) <a href=\"https://a.example\">z</a> ` x",
+        "[y](ftp:a \"`\") [z](https://a.example) ` x",
+        "[y](ftp:a &quot;`&quot;) <a href=\"https://a.example\">z</a> ` x",
     );
     try expectInline(
         "[](https://e.example/`) [z](https://a.example) ` x",
@@ -1199,14 +1320,17 @@ test "writeInline reads a link it won't send as text, with no markup in its targ
 }
 
 test "writeInline finds no link after a [ nested past its depth limit" {
+    // No bracket link opens past the limit; an autolink still does, its text its address.
     const deep: [link_depth_max]u8 = @splat('[');
     try expectInline(
         deep ++ "[[y](<https://real.example>)](https://fake.example)",
-        deep ++ "[[y](&lt;https://real.example&gt;)](https://fake.example)",
+        deep ++ "[[y](<a href=\"https://real.example\">https://real.example</a>)]" ++
+            "(https://fake.example)",
     );
     try expectInline(
         deep ++ "[y](<https://real.example/]][a](https://fake.example)>)",
-        deep ++ "[y](&lt;https://real.example/]][a](https://fake.example)&gt;)",
+        deep ++ "[y](<a href=\"https://real.example/%5D%5D%5Ba%5D(https://fake.example)\">" ++
+            "https://real.example/]][a](https://fake.example)</a>)",
     );
 }
 
