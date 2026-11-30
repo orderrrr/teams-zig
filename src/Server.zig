@@ -321,9 +321,17 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ Supported: `**bold**`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ ```` ``` ```` code blocks, `[text](https://…)` links, `#` to `###` headings,
+    \\ ```` ``` ```` code blocks (a word after the opening fence is dropped as the language),
 ++
-    \\ `- ` and `1. ` lists, and `> ` quotes. The tool formats nothing else; it shows as typed.
+    \\ `[text](https://…)` or `http` links (a link title is dropped), `#` to `###` headings,
+++
+    \\ `- `, `* ` or `+ ` lists, `1. ` or `1) ` numbered lists, and `> ` or `>` quotes.
+++
+    \\ A `\\` before punctuation shows that character as typed.
+++
+    \\ A new line is a line break, and a blank line is kept.
+++
+    \\ The tool formats nothing else; it shows as typed.
 ++
     \\ Do not send HTML: it shows as literal text.
 ++
@@ -861,9 +869,17 @@ const tools_list_expected =
 ++
     \\ Supported: `**bold**`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ ```` ``` ```` code blocks, `[text](https://…)` links, `#` to `###` headings,
+    \\ ```` ``` ```` code blocks (a word after the opening fence is dropped as the language),
 ++
-    \\ `- ` and `1. ` lists, and `> ` quotes. The tool formats nothing else; it shows as typed.
+    \\ `[text](https://…)` or `http` links (a link title is dropped), `#` to `###` headings,
+++
+    \\ `- `, `* ` or `+ ` lists, `1. ` or `1) ` numbered lists, and `> ` or `>` quotes.
+++
+    \\ A `\\` before punctuation shows that character as typed.
+++
+    \\ A new line is a line break, and a blank line is kept.
+++
+    \\ The tool formats nothing else; it shows as typed.
 ++
     \\ Do not send HTML: it shows as literal text.
 ++
