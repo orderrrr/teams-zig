@@ -321,11 +321,13 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ Supported: `**bold**` or `__bold__`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ ```` ``` ```` code blocks (one word after the opening fence is dropped as the language),
+    \\ ```` ``` ```` code blocks (three or more backticks anywhere on a line start or end one,
+++
+    \\ an unclosed one runs to the end, and one word after the opening fence is dropped),
 ++
     \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
 ++
-    \\ `![alt](url)` as `!` and a link, `# ` to `### ` headings (the space is needed),
+    \\ `![alt](https://…)` as `!` and a link, `# ` to `### ` headings (the space is needed),
 ++
     \\ `- `, `* ` or `+ ` lists, `1. ` or `1) ` numbered lists (Teams numbers them from 1),
 ++
@@ -871,11 +873,13 @@ const tools_list_expected =
 ++
     \\ Supported: `**bold**` or `__bold__`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ ```` ``` ```` code blocks (one word after the opening fence is dropped as the language),
+    \\ ```` ``` ```` code blocks (three or more backticks anywhere on a line start or end one,
+++
+    \\ an unclosed one runs to the end, and one word after the opening fence is dropped),
 ++
     \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
 ++
-    \\ `![alt](url)` as `!` and a link, `# ` to `### ` headings (the space is needed),
+    \\ `![alt](https://…)` as `!` and a link, `# ` to `### ` headings (the space is needed),
 ++
     \\ `- `, `* ` or `+ ` lists, `1. ` or `1) ` numbered lists (Teams numbers them from 1),
 ++

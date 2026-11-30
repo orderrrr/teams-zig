@@ -6,8 +6,8 @@ const std = @import("std");
 /// Writes `text`, Markdown you typed, as a message's HTML. Lines are paragraphs (lines next to
 /// each other share one, split by `<br>`), and a blank line between them stays. Lines starting
 /// `#`–`###`, `> `, `- `/`* `/`+ ` or `1. ` are headings, quotes and list items. Three or more
-/// backticks anywhere, with no `\` before them, fence a code block, kept as typed, as in Teams.
-/// `\r` is dropped.
+/// backticks anywhere, unless a `\` escapes the first, fence a code block, kept as typed, as in
+/// Teams. `\r` is dropped.
 pub fn writeMarkdown(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
     var output: Output = .{ .writer = writer };
     var lines = std.mem.splitScalar(u8, text, '\n');
@@ -47,10 +47,11 @@ const Output = struct {
         }
     };
 
-    /// A typed line. As in Teams' compose box, a run of three or more backticks anywhere is a code
-    /// fence: with a run of the same length later on the line, what's between is a code block;
-    /// without one, the block runs on to a later fence (see `lineFenceOpen` for the rest of this
-    /// line). Text before and after a fence becomes its own block.
+    /// A typed line. As in Teams' compose box, a run of three or more backticks anywhere, unless
+    /// a `\` escapes the first (`lineFenceUnescaped`), is a code fence: with a run of the same
+    /// length later on the line, what's between is a code block; without one, the block runs on
+    /// to a later fence (see `lineFenceOpen` for the rest of this line). Text before and after a
+    /// fence becomes its own block.
     fn line(output: *Output, text: []const u8) std.Io.Writer.Error!void {
         var rest = text;
         // Each pass ends the line or consumes a fence and its partner, so it stops within it.
