@@ -84,22 +84,22 @@ const ItalicProbe = struct {
     }
 
     /// The italic `italic` opens next: the last byte written is right before its opener.
-    fn opened(probe: *ItalicProbe, italic: u32) void {
-        if (italic >= italic_count_max) return;
-        const byte = probe.byte_last orelse return;
-        if (byteInWord(byte)) probe.stars.set(italic);
+    fn noteOpener(probe: *ItalicProbe, italic: u32) void {
+        if (italic < italic_count_max) {
+            const byte = probe.byte_last orelse return;
+            if (byteInWord(byte)) probe.stars.set(italic);
+        }
     }
 
     /// The italic `italic` closed: the next byte the probe sees follows its closer.
-    fn closed(probe: *ItalicProbe, italic: u32) void {
-        if (italic >= italic_count_max) return;
-        probe.closer_last = italic;
+    fn noteCloser(probe: *ItalicProbe, italic: u32) void {
+        if (italic < italic_count_max) probe.closer_last = italic;
     }
 
     /// Whether the italic is `*`: a word is right outside it. Past the limit, it is `_`.
     fn star(probe: *const ItalicProbe, italic: u32) bool {
-        if (italic >= italic_count_max) return false;
-        return probe.stars.isSet(italic);
+        if (italic < italic_count_max) return probe.stars.isSet(italic);
+        return false;
     }
 
     fn drainLastByte(data: []const []const u8, splat: usize) ?u8 {
@@ -806,11 +806,11 @@ const Output = struct {
         switch (output.italics) {
             .probe => |probe| {
                 // The opener notes the byte before it; the closer, the byte after it.
-                if (side == .opening) probe.opened(italic);
+                if (side == .opening) probe.noteOpener(italic);
                 try output.writer.writeByte('_');
                 // The probe has no buffer, so `drain` saw that byte and no closer waits.
                 std.debug.assert(probe.closer_last == null);
-                if (side == .closing) probe.closed(italic);
+                if (side == .closing) probe.noteCloser(italic);
             },
             .noted => |probe| {
                 try output.writer.writeByte(if (probe.star(italic)) '*' else '_');
