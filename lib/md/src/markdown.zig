@@ -85,10 +85,9 @@ const ItalicProbe = struct {
 
     /// The italic `italic` opens next: the last byte written is right before its opener.
     fn noteOpener(probe: *ItalicProbe, italic: u32) void {
-        if (italic < italic_count_max) {
-            const byte = probe.byte_last orelse return;
-            if (byteInWord(byte)) probe.stars.set(italic);
-        }
+        const byte = probe.byte_last orelse return;
+        if (!byteInWord(byte)) return;
+        if (italic < italic_count_max) probe.stars.set(italic);
     }
 
     /// The italic `italic` closed: the next byte the probe sees follows its closer.
