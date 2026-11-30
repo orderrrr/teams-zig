@@ -320,7 +320,7 @@ const MarkerAt = struct {
 /// The bytes that can start markup, so plain text runs up to the next of them.
 const inline_special = "\\`[*_~";
 
-/// Writes one line of Markdown as inline HTML: `**bold**`, `_italic_` or `*italic*`,
+/// Writes one line of Markdown as inline HTML: `**bold**` or `__bold__`, `_italic_` or `*italic*`,
 /// `~~strike~~`, `` `code` ``, `[text](https://…)`, and `\` before punctuation for a literal.
 /// A marker without a partner on the line is text. Marks still open at the end are closed.
 fn writeInline(writer: *std.Io.Writer, line: []const u8) std.Io.Writer.Error!void {
@@ -458,7 +458,7 @@ const Inline = struct {
         return true;
     }
 
-    /// `**`, `~~`, `*` or `_`: closes the innermost mark, opens a new one, or is text.
+    /// `**`, `__`, `~~`, `*` or `_`: closes the innermost mark, opens a new one, or is text.
     fn nextMarker(state: *Inline) std.Io.Writer.Error!bool {
         const marker = markerAt(state.line, state.index) orelse return false;
         if (try state.nextMarkerClose(marker)) return true;
@@ -544,11 +544,12 @@ const Inline = struct {
     }
 };
 
-/// The marker at `line[index]`, if any: `**`, `~~`, `*` or `_`.
+/// The marker at `line[index]`, if any: `**`, `__`, `~~`, `*` or `_`.
 fn markerAt(line: []const u8, index: u32) ?MarkerAt {
     std.debug.assert(index < line.len);
     const text = line[index..];
     if (std.mem.startsWith(u8, text, "**")) return .{ .mark = .bold, .len = 2 };
+    if (std.mem.startsWith(u8, text, "__")) return .{ .mark = .bold, .len = 2 };
     if (std.mem.startsWith(u8, text, "~~")) return .{ .mark = .strike, .len = 2 };
     if (text[0] == '*') return .{ .mark = .italic, .len = 1 };
     if (text[0] == '_') return .{ .mark = .italic, .len = 1 };
@@ -956,6 +957,28 @@ test "writeInline closes code only at a backtick run of the same length" {
 test "writeInline keeps backslash-escaped punctuation literal" {
     try expectInline("\\*fake\\* \\_ \\\\ \\a", "*fake* _ \\ \\a");
     try expectInline("\\<b\\>", "&lt;b&gt;");
+}
+
+test "writeInline reads __ as bold, with the _ rules (spec 0.31.2 examples)" {
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "__foo bar__", "<b>foo bar</b>" }, // 382
+        .{ "__ foo bar__", "__ foo bar__" }, // 383
+        .{ "a__\"foo\"__", "a__&quot;foo&quot;__" }, // 385
+        .{ "foo__bar__", "foo__bar__" }, // 386
+        .{ "5__6__78", "5__6__78" }, // 387
+        .{ "foo-__(bar)__", "foo-<b>(bar)</b>" }, // 390
+        .{ "__foo bar __", "__foo bar __" }, // 397
+        .{ "__foo__bar", "__foo__bar" }, // 400
+        .{ "__foo__bar__baz__", "<b>foo__bar__baz</b>" }, // 402
+        .{ "__(bar)__.", "<b>(bar)</b>." }, // 403
+        .{ "_foo __bar__ baz_", "<i>foo <b>bar</b> baz</i>" }, // 406
+        .{ "__foo _bar_ baz__", "<b>foo <i>bar</i> baz</b>" }, // 424
+        .{ "__foo__", "<b>foo</b>" }, // 462
+    };
+    for (cases) |case| try expectInline(case[0], case[1]);
+    // Bold that `**` opened closes only at `**`.
+    try expectInline("**a__ b**", "<b>a__ b</b>");
+    try expectInline("snake__case__name", "snake__case__name");
 }
 
 test "writeInline closes marks left open by crossed markers" {
