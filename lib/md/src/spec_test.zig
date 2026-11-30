@@ -18,12 +18,13 @@ const Example = struct {
 
 /// Why a listed example doesn't match: the plan's chunk that will make it match.
 const Reason = enum {
-    b6_raw_html,
+    /// The owner's D6: raw HTML is text, escaped, so no typed tag becomes markup.
+    deliberate_d6_raw_html,
     /// A known limit: a space or punctuation past ASCII counts as a letter when marks pair.
     limit_unicode_flanking,
-    /// A known limit: a link or image with no text stays text, as an `<a>` with no text can't
-    /// be seen.
-    limit_empty_text,
+    /// The owner's D15: a link or image with no text stays text, as an `<a>` with no text
+    /// can't be seen or clicked in Teams.
+    deliberate_d15_empty_text,
     /// The owner's D14: an info string of more than one word is the code block's first line.
     deliberate_d14_info_string,
     /// `send` writes the spec's HTML exactly, but this test's D2 rewrite reads a line break
@@ -37,7 +38,7 @@ const Listed = struct {
 };
 
 const listed = [_]Listed{
-    .{ .reason = .b6_raw_html, .examples = &.{
+    .{ .reason = .deliberate_d6_raw_html, .examples = &.{
         21,  31,  148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
         160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173,
         174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187,
@@ -54,7 +55,7 @@ const listed = [_]Listed{
     .{ .reason = .test_line_break_rewrite, .examples = &.{
         39, 196,
     } },
-    .{ .reason = .limit_empty_text, .examples = &.{
+    .{ .reason = .deliberate_d15_empty_text, .examples = &.{
         484, 487, 581,
     } },
 };
