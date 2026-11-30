@@ -15,8 +15,16 @@ lookup table from it at compile time.
 CaseFolding.txt is the Case_Folding property of the Unicode Character Database, version
 18.0.0, by Unicode, Inc., as published at
 https://www.unicode.org/Public/UCD/latest/ucd/CaseFolding.txt. The file is unchanged;
-case_fold.zig builds its lookup table from it at compile time. It is used under the Unicode
-License v3 (https://www.unicode.org/license.txt), whose notice follows.
+case_fold.zig builds its lookup table from it at compile time.
+
+DerivedGeneralCategory.txt is the General_Category property of the Unicode Character
+Database, version 18.0.0, by Unicode, Inc., as published at
+https://www.unicode.org/Public/UCD/latest/ucd/extracted/DerivedGeneralCategory.txt. The file
+is unchanged; char_class.zig builds its table of spaces and punctuation from it at compile
+time.
+
+Both Unicode files are used under the Unicode License v3
+(https://www.unicode.org/license.txt), whose notice follows.
 
 UNICODE LICENSE V3
 

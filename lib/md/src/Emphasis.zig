@@ -3,6 +3,7 @@
 //! closer, left to right, takes the nearest opener it may, so pairs always nest.
 
 const std = @import("std");
+const char_class = @import("char_class.zig");
 
 /// The most runs read on a line; past it, a run is text. It bounds the stack; a line of `send`'s
 /// 16 KiB rarely holds a hundred.
@@ -130,45 +131,43 @@ pub fn add(emphasis: *Emphasis, chain: *Chain, line: []const u8, run: Span) void
     chain.last = index;
 }
 
-/// What the run `line[run.start..run.end]` can do, by CommonMark's flanking rules: the bytes on
-/// each side, with the line's ends as spaces. `_` inside a word neither opens nor closes. A
-/// byte past ASCII counts as a letter. `~~`, as pandoc reads it, needs only no space on the
-/// side it marks.
+/// What the run `line[run.start..run.end]` can do, by CommonMark's flanking rules: the
+/// characters on each side, Unicode whitespace, punctuation or other (`char_class.zig`), with
+/// the line's ends as spaces. `_` inside a word neither opens nor closes. `~~`, as pandoc reads
+/// it, needs only no space on the side it marks.
 fn addFlanking(line: []const u8, run: Span) Flank {
     std.debug.assert(run.start < run.end);
     std.debug.assert(run.end <= line.len);
-    const byte_before: u8 = if (run.start == 0) ' ' else line[run.start - 1];
-    const byte_after: u8 = if (run.end == line.len) ' ' else line[run.end];
+    const before = char_class.classBefore(line, run.start);
+    const after = char_class.classAfter(line, run.end);
     if (line[run.start] == '~') {
-        return .{
-            .can_open = !std.ascii.isWhitespace(byte_after),
-            .can_close = !std.ascii.isWhitespace(byte_before),
-        };
+        return .{ .can_open = after != .whitespace, .can_close = before != .whitespace };
     }
-    const left = addFlankingSide(.{ .inner = byte_after, .outer = byte_before });
-    const right = addFlankingSide(.{ .inner = byte_before, .outer = byte_after });
+    const left = addFlankingSide(.{ .inner = after, .outer = before });
+    const right = addFlankingSide(.{ .inner = before, .outer = after });
     var flank: Flank = .{ .can_open = left, .can_close = right };
     if (line[run.start] == '_') {
         // A `_` that could also close opens only after punctuation, and one that could also
         // open closes only before it.
         if (right) {
-            if (!std.ascii.isPunctuation(byte_before)) flank.can_open = false;
+            if (before != .punctuation) flank.can_open = false;
         }
         if (left) {
-            if (!std.ascii.isPunctuation(byte_after)) flank.can_close = false;
+            if (after != .punctuation) flank.can_close = false;
         }
     }
     return flank;
 }
 
-/// Whether a run flanks toward `inner`, the byte on the side it would mark, with `outer` the
-/// byte on the other side: `inner` isn't a space, and if it's punctuation, `outer` is a space
-/// or punctuation.
-fn addFlankingSide(sides: struct { inner: u8, outer: u8 }) bool {
-    if (std.ascii.isWhitespace(sides.inner)) return false;
-    if (!std.ascii.isPunctuation(sides.inner)) return true;
-    if (std.ascii.isWhitespace(sides.outer)) return true;
-    return std.ascii.isPunctuation(sides.outer);
+/// Whether a run flanks toward `inner`, the character on the side it would mark, with `outer`
+/// the one on the other side: `inner` isn't a space, and if it's punctuation, `outer` is a
+/// space or punctuation.
+fn addFlankingSide(sides: struct { inner: char_class.Class, outer: char_class.Class }) bool {
+    return switch (sides.inner) {
+        .whitespace => false,
+        .other => true,
+        .punctuation => sides.outer != .other,
+    };
 }
 
 /// Pairs the runs of `chain`: CommonMark's "process emphasis", with the stack bottom at the

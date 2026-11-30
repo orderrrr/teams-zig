@@ -20,8 +20,6 @@ const Example = struct {
 const Reason = enum {
     /// The owner's D6: raw HTML is text, escaped, so no typed tag becomes markup.
     deliberate_d6_raw_html,
-    /// A known limit: a space or punctuation past ASCII counts as a letter when marks pair.
-    limit_unicode_flanking,
     /// The owner's D15: a link or image with no text stays text, as an `<a>` with no text
     /// can't be seen or clicked in Teams.
     deliberate_d15_empty_text,
@@ -45,9 +43,6 @@ const listed = [_]Listed{
         188, 189, 190, 191, 201, 308, 309, 344, 475, 476, 477, 491, 494, 524,
         536, 613, 614, 615, 616, 617, 623, 625, 626, 627, 628, 629, 630, 631,
         642, 643,
-    } },
-    .{ .reason = .limit_unicode_flanking, .examples = &.{
-        353, 354,
     } },
     .{ .reason = .deliberate_d14_info_string, .examples = &.{
         143, 146,

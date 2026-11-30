@@ -1142,6 +1142,7 @@ test {
     _ = entities;
     _ = References;
     _ = @import("case_fold.zig");
+    _ = @import("char_class.zig");
 }
 
 fn expectInline(line: []const u8, expected_html: []const u8) !void {
