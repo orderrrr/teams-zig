@@ -321,9 +321,13 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ Supported: `**bold**` or `__bold__`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ ```` ``` ```` code blocks (three or more backticks anywhere on a line start or end one,
+    \\ ```` ``` ```` code blocks (three or more backticks anywhere on a line start one; a run of
 ++
-    \\ an unclosed one runs to the end, and one word after the opening fence is dropped),
+    \\ the same length later on that line, or three or more backticks on a later line, end it;
+++
+    \\ an unclosed one runs to the end; one word after an opening fence that doesn't close on
+++
+    \\ its line is dropped),
 ++
     \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
 ++
@@ -873,9 +877,13 @@ const tools_list_expected =
 ++
     \\ Supported: `**bold**` or `__bold__`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ ```` ``` ```` code blocks (three or more backticks anywhere on a line start or end one,
+    \\ ```` ``` ```` code blocks (three or more backticks anywhere on a line start one; a run of
 ++
-    \\ an unclosed one runs to the end, and one word after the opening fence is dropped),
+    \\ the same length later on that line, or three or more backticks on a later line, end it;
+++
+    \\ an unclosed one runs to the end; one word after an opening fence that doesn't close on
+++
+    \\ its line is dropped),
 ++
     \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
 ++

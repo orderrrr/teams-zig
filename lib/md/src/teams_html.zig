@@ -462,17 +462,26 @@ const Inline = struct {
     /// `**`, `__`, `~~`, `*` or `_`: closes the innermost mark, opens a new one, or is text.
     fn nextMarker(state: *Inline) std.Io.Writer.Error!bool {
         const marker = markerAt(state.line, state.index) orelse return false;
+        if (try state.nextMarkerRunText()) return true;
         if (try state.nextMarkerClose(marker)) return true;
         if (try state.nextMarkerOpen(marker)) return true;
-        // A `**` or `__` that is no bold may hold an italic's end or start, as in `_foo__`; not
-        // when its run could both open and close, as in `*foo**bar*` (CommonMark's rule of 3).
-        if (marker.mark == .bold and !state.nextMarkerOpensAndCloses()) {
-            const single: MarkerAt = .{ .mark = .italic, .len = 1 };
-            if (try state.nextMarkerClose(single)) return true;
-            if (try state.nextMarkerOpen(single)) return true;
-        }
+        if (try state.nextMarkerBoldAsItalic(marker)) return true;
         try writeEscaped(state.writer, state.rest()[0..marker.len]);
         state.index += marker.len;
+        return true;
+    }
+
+    /// A run with no mark of its byte open and nothing after it that could close is text, whole,
+    /// so a long run is read in one pass, not one byte at a time.
+    fn nextMarkerRunText(state: *Inline) std.Io.Writer.Error!bool {
+        const byte = state.line[state.index];
+        for (state.marks_open[0..state.marks_open_count]) |open| {
+            if (open.byte == byte) return false;
+        }
+        const run = markerRun(state.line, state.index);
+        if (markerCloserFind(state.line, run.end, byte)) return false;
+        try writeEscaped(state.writer, state.line[state.index..run.end]);
+        state.index = run.end;
         return true;
     }
 
@@ -489,7 +498,27 @@ const Inline = struct {
         return true;
     }
 
-    /// Whether the marker's run could both open and close a mark: text on both sides of it.
+    /// A `**` or `__` that is no bold may hold an italic's end, as in `_foo__`, or start, as in
+    /// `__foo_`: its first byte tries to close an italic, else is text, so the next byte may open
+    /// one.
+    fn nextMarkerBoldAsItalic(state: *Inline, marker: MarkerAt) std.Io.Writer.Error!bool {
+        if (marker.mark != .bold) return false;
+        // A run that could both open and close stays whole, as in `*foo**bar*` (CommonMark's
+        // rule of 3).
+        if (state.nextMarkerOpensAndCloses()) return false;
+        if (try state.nextMarkerClose(.{ .mark = .italic, .len = 1 })) return true;
+        // Inside bold, bold written the other way stays whole and as typed, as in
+        // `**call __init__ now**`: no italic opens in it.
+        for (state.marks_open[0..state.marks_open_count]) |open| {
+            if (open.mark == .bold) return false;
+        }
+        try writeEscaped(state.writer, state.rest()[0..1]);
+        state.index += 1;
+        return true;
+    }
+
+    /// Whether the marker's run could both open and close a mark (`nextMarkerOpenAllowed` and
+    /// `markerCanClose`), as in `*foo**bar*`.
     fn nextMarkerOpensAndCloses(state: *const Inline) bool {
         if (!state.nextMarkerOpenAllowed()) return false;
         return markerCanClose(state.line, state.index);
@@ -525,16 +554,20 @@ const Inline = struct {
     }
 
     /// Whether a partner for the marker at `index`, the same bytes and able to close, follows on
-    /// the line. Quadratic per line at worst (`_a _a _a …`); the 16 KiB cap on what `send` takes
-    /// keeps that near a tenth of a second.
+    /// the line. Every byte of a run flanks alike, so a run that can't close is skipped whole:
+    /// quadratic per line at worst (`_a _a _a …`), which the 16 KiB cap on what `send` takes
+    /// keeps near a fifth of a second.
     fn nextMarkerOpenCloserAfter(state: *const Inline, marker: MarkerAt) bool {
         std.debug.assert(state.index < state.line.len);
         var candidate: u32 = state.index + marker.len;
         while (candidate < state.line.len) : (candidate += 1) {
             const found = markerAt(state.line, candidate) orelse continue;
-            if (found.mark != marker.mark) continue;
             if (state.line[candidate] != state.line[state.index]) continue;
-            if (markerCanClose(state.line, candidate)) return true;
+            if (!markerCanClose(state.line, candidate)) {
+                candidate = markerRun(state.line, candidate).end - 1;
+                continue;
+            }
+            if (found.mark == marker.mark) return true;
         }
         return false;
     }
@@ -580,14 +613,29 @@ fn markerCanClose(line: []const u8, index: u32) bool {
     return !std.ascii.isAlphanumeric(line[run.end]);
 }
 
+/// Whether a run of `byte` that could close starts at or after `start`; runs that can't are
+/// skipped whole, so this is one pass.
+fn markerCloserFind(line: []const u8, start: u32, byte: u8) bool {
+    std.debug.assert(start <= line.len);
+    var candidate = start;
+    while (candidate < line.len) : (candidate += 1) {
+        if (line[candidate] != byte) continue;
+        if (markerCanClose(line, candidate)) return true;
+        candidate = markerRun(line, candidate).end - 1;
+    }
+    return false;
+}
+
 /// The run of the byte at `line[index]` around it: as in CommonMark, what flanks a whole run of
 /// `*`, `_` or `~` decides whether a marker in it opens or closes, so `____` alone is text.
 fn markerRun(line: []const u8, index: u32) struct { start: u32, end: u32 } {
     std.debug.assert(index < line.len);
     std.debug.assert(line.len <= std.math.maxInt(u32));
     const byte = line[index];
-    var start = index;
-    while (start > 0 and line[start - 1] == byte) start -= 1;
+    const start: u32 = if (std.mem.lastIndexOfNone(u8, line[0..index], &.{byte})) |before|
+        @intCast(before + 1)
+    else
+        0;
     const end: u32 = @intCast(std.mem.indexOfNonePos(u8, line, index, &.{byte}) orelse line.len);
     std.debug.assert(start <= index);
     std.debug.assert(end > index);
@@ -1007,6 +1055,8 @@ test "writeInline reads __ as bold, with the _ rules (spec 0.31.2 examples)" {
     const runs = [_]struct { []const u8, []const u8 }{
         .{ "____ is not an empty strong emphasis", "____ is not an empty strong emphasis" }, // 435
         .{ "foo _____", "foo _____" }, // 451
+        .{ "**foo*", "*<i>foo</i>" }, // 444
+        .{ "__foo_", "_<i>foo</i>" }, // 454
         .{ "_foo__", "<i>foo</i>_" }, // 455
         .{ "*foo**bar*", "<i>foo**bar</i>" }, // 412
     };
@@ -1018,6 +1068,21 @@ test "writeInline reads __ as bold, with the _ rules (spec 0.31.2 examples)" {
     // Bold that `**` opened closes only at `**`.
     try expectInline("**a__ b**", "<b>a__ b</b>");
     try expectInline("snake__case__name", "snake__case__name");
+}
+
+test "writeInline keeps bold or italic inside the same kind written the other way as typed" {
+    try expectInline("**call __init__ now**", "<b>call __init__ now</b>");
+    try expectInline("__a **b** c__", "<b>a **b** c</b>");
+    // Closing an italic inside bold still works (spec 0.31.2 example 431).
+    try expectInline("**foo *bar***", "<b>foo <i>bar</i></b>");
+}
+
+test "writeInline reads a marker run as long as send takes in linear passes" {
+    // Each byte of a run flanks alike, so the search for a closer skips a run that can't
+    // close; without that, 16 KiB of `*` took minutes.
+    var line: [16 * 1024]u8 = @splat('*');
+    line[line.len - 1] = 'a';
+    try expectInline(&line, &line);
 }
 
 test "writeInline closes marks left open by crossed markers" {
