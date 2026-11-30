@@ -60,7 +60,9 @@ fn backtickRunFind(text: []const u8, search_start: u32, run_len: u32) ?u32 {
 /// The blocks `Blocks.read` found in `text`, on their way to HTML: containers as their tags, a
 /// paragraph's or heading's lines as inline HTML with `<br>` between them (D2), code as typed.
 /// A paragraph straight in a tight list's item has no `<p>`. A blank line before a block in a
-/// document, quote or item is kept as an empty paragraph (D3).
+/// document, quote or item is kept as an empty paragraph (D3). Link reference definitions
+/// write nothing; a paragraph of only them is no block, so a blank line before it counts for
+/// the next block.
 const MarkdownBlocks = struct {
     writer: *std.Io.Writer,
     blocks: *const Blocks,
@@ -72,9 +74,35 @@ const MarkdownBlocks = struct {
     const Container = enum { quote, list_tight, list_loose, item, item_tight };
 
     fn writeAll(out: *MarkdownBlocks) std.Io.Writer.Error!void {
+        // A blank line before blocks that wrote nothing since the last block written.
+        var blank_pending = false;
+        // No block was written yet in the innermost container: a blank line can't come first.
+        var container_start = true;
         for (out.blocks.blocks[0..out.blocks.block_count]) |block| {
-            if (block.blank_before) try out.writer.writeAll("<p>&nbsp;</p>");
+            switch (block.kind) {
+                .quote_close, .list_close, .item_close => {
+                    blank_pending = false;
+                    container_start = false;
+                    try out.writeBlock(block.kind);
+                    continue;
+                },
+                .paragraph => |lines| {
+                    if (out.blocks.definitionLineCount(lines) == lines.count) {
+                        blank_pending = blank_pending or block.blank_before;
+                        continue;
+                    }
+                },
+                else => {},
+            }
+            if (block.blank_before or blank_pending) {
+                if (!container_start) try out.writer.writeAll("<p>&nbsp;</p>");
+            }
+            blank_pending = false;
             try out.writeBlock(block.kind);
+            container_start = switch (block.kind) {
+                .quote_open, .list_open, .item_open => true,
+                else => false,
+            };
         }
         std.debug.assert(out.container_count == 0);
     }
@@ -125,8 +153,13 @@ const MarkdownBlocks = struct {
             },
             .paragraph => |lines| {
                 const tight = out.top() == .item_tight;
+                const definition_count = out.blocks.definitionLineCount(lines);
+                std.debug.assert(definition_count < lines.count);
                 if (!tight) try out.writer.writeAll("<p>");
-                try out.writeInlineLines(lines);
+                try out.writeInlineLines(.{
+                    .first = lines.first + definition_count,
+                    .count = lines.count - definition_count,
+                });
                 if (!tight) try out.writer.writeAll("</p>");
             },
             .heading => |heading| {
@@ -187,15 +220,7 @@ const MarkdownBlocks = struct {
     /// as inline HTML.
     fn writeInlineLines(out: *MarkdownBlocks, lines: Blocks.Lines) std.Io.Writer.Error!void {
         var buffer: [Blocks.text_size_max]u8 = undefined;
-        // The lines are slices of the text, in order, each but the last before a line break of
-        // its own, so joined with line breaks they fit in its size.
-        std.debug.assert(out.blocks.text.len <= buffer.len);
-        var joined = std.Io.Writer.fixed(&buffer);
-        for (out.blocks.lines[lines.first..][0..lines.count], 0..) |line, index| {
-            if (index > 0) joined.writeByte('\n') catch unreachable;
-            joined.writeAll(out.blocks.text[line.start..line.end]) catch unreachable;
-        }
-        const content = std.mem.trimEnd(u8, joined.buffered(), " \t");
+        const content = std.mem.trimEnd(u8, out.blocks.linesJoin(lines, &buffer), " \t");
         try writeInline(out.writer, content, out.link_policy);
     }
 };
@@ -1569,6 +1594,23 @@ fn expectRoundTripShown(text: []const u8, shown: []const u8) !void {
     defer back.deinit();
     try markdown.writeHtml(&back.writer, html.written());
     try std.testing.expectEqualStrings(shown, back.written());
+}
+
+test "writeMarkdown writes nothing for link reference definitions" {
+    try expectMarkdown("[foo]: https://z.example\n\nbar", "<p>bar</p>");
+    // A blank line before definitions counts for the block after them.
+    try expectMarkdown(
+        "a\n\n[foo]: https://z.example\n\nb",
+        "<p>a</p><p>&nbsp;</p><p>b</p>",
+    );
+    try expectMarkdown("a\n\n[foo]: https://z.example\n# b", "<p>a</p><p>&nbsp;</p><h1>b</h1>");
+    try expectMarkdown("> [foo]: https://z.example", "<blockquote></blockquote>");
+    try expectMarkdown("[foo]: https://z.example\nbar", "<p>bar</p>");
+    // An underline under definitions underlines only the text after them; under nothing else,
+    // it is no heading's.
+    try expectMarkdown("[foo]: https://z.example\nbar\n===", "<h1>bar</h1>");
+    try expectMarkdown("[foo]: https://z.example\n---", "<hr>");
+    try expectMarkdown("[foo]: https://z.example\n===", "<p>===</p>");
 }
 
 test "writeMarkdown writes paragraphs, line breaks and blank lines" {

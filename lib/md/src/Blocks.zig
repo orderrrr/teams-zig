@@ -9,6 +9,7 @@
 //! `send` calls on the main thread (8 MiB).
 
 const std = @import("std");
+const link_syntax = @import("link_syntax.zig");
 
 /// The longest text read; `send` takes no more.
 pub const text_size_max = 16 * 1024;
@@ -520,7 +521,7 @@ fn readLineStart(blocks: *Blocks, scan: *Scan, container: u32, all_matched: bool
     if (blocks.frames[container].kind == .paragraph) {
         if (all_matched) {
             if (readLineStartHeadingSetextLevel(rest)) |level| {
-                return blocks.startHeadingSetext(scan, level);
+                if (blocks.startHeadingSetext(scan, level)) |started| return started;
             }
         }
     }
@@ -656,13 +657,32 @@ fn startFence(blocks: *Blocks, scan: *Scan, start: FenceStart) Started {
     return .leaf;
 }
 
-fn startHeadingSetext(blocks: *Blocks, scan: *Scan, level: u8) Started {
+/// Makes the open paragraph a heading, but for its link reference definitions: if they are all
+/// it holds, the underline is no heading's (null); else they stay a paragraph before it.
+fn startHeadingSetext(blocks: *Blocks, scan: *Scan, level: u8) ?Started {
     const frame = &blocks.frames[blocks.frame_count - 1];
     std.debug.assert(frame.kind == .paragraph);
     const block = &blocks.blocks[frame.block];
     const lines = block.kind.paragraph;
-    block.kind = .{ .heading = .{ .level = level, .lines = lines } };
-    frame.kind = .heading;
+    const definition_count = blocks.definitionLineCount(lines);
+    if (definition_count == lines.count) return null;
+    const heading_lines: Lines = .{
+        .first = lines.first + definition_count,
+        .count = lines.count - definition_count,
+    };
+    if (definition_count > 0 and blocks.room(blocks.frame_count - 2, .leaf)) {
+        block.kind.paragraph.count = definition_count;
+        const line_number = frame.line_end;
+        blocks.close();
+        blocks.addChild(.heading, .{ .heading = .{
+            .level = level,
+            .lines = heading_lines,
+        } }, line_number);
+    } else {
+        // With no room for the paragraph of definitions, they are the heading's text.
+        block.kind = .{ .heading = .{ .level = level, .lines = lines } };
+        frame.kind = .heading;
+    }
     scan.offset = scan.end;
     return .leaf;
 }
@@ -861,6 +881,41 @@ fn close(blocks: *Blocks) void {
     std.debug.assert(blocks.block_count < block_count_max);
     blocks.blocks[blocks.block_count] = .{ .kind = closing };
     blocks.block_count += 1;
+}
+
+/// Writes `lines`, of a paragraph or heading, into `buffer`, joined with line breaks, and
+/// returns them. They are slices of the text, in order, each but the last before a line break
+/// of its own, so they fit in its size.
+pub fn linesJoin(
+    blocks: *const Blocks,
+    lines: Lines,
+    buffer: *[text_size_max]u8,
+) []const u8 {
+    std.debug.assert(blocks.text.len <= buffer.len);
+    var joined = std.Io.Writer.fixed(buffer);
+    for (blocks.lines[lines.first..][0..lines.count], 0..) |line, index| {
+        if (index > 0) joined.writeByte('\n') catch unreachable;
+        joined.writeAll(blocks.text[line.start..line.end]) catch unreachable;
+    }
+    return joined.buffered();
+}
+
+/// How many of a paragraph's lines, from its first, are link reference definitions, which
+/// CommonMark takes out of it.
+pub fn definitionLineCount(blocks: *const Blocks, lines: Lines) u32 {
+    var buffer: [text_size_max]u8 = undefined;
+    const joined = blocks.linesJoin(lines, &buffer);
+    var index: u32 = 0;
+    while (index < joined.len) {
+        const definition = link_syntax.definitionAt(joined[index..]) orelse break;
+        std.debug.assert(definition.end > 0);
+        index += definition.end;
+    }
+    if (index == joined.len) return lines.count;
+    // Each definition ends just past a line break.
+    const count: u32 = @intCast(std.mem.count(u8, joined[0..index], "\n"));
+    std.debug.assert(count < lines.count);
+    return count;
 }
 
 /// Drops an indented code block's last lines that hold only spaces and tabs.
