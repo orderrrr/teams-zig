@@ -708,6 +708,41 @@ Not fixed, by the owner's answer: cosmetic rendering limits (marks around `<pre>
 
 Chunks: 0.11.1.1 link text; 0.11.1.2 attributes in order; 0.11.1.3 link text escapes; 0.11.1.4 lone C1 bytes (display and `send`); 0.11.1.5 version, CHANGELOG with known limits, gate.
 
+## 0.12.0: CommonMark conformance (owner goal, approved 2026-11-30)
+
+The owner's goal for 0.12.0: `send` and `messages` conform to CommonMark 0.31.2, with this project's own parser and no third-party library (`cmark-gfm` declined). 0.12.0 holds until it conforms.
+
+Measured at `d761297`, all 652 spec examples: `send` matched 192 exactly (220 allowing its line breaks and kept blank lines); emphasis 113 of 132, but lists, block quotes, setext headings, indented code, tabs, reference definitions and images near zero, as `send` reads blocks line by line. `messages`' Markdown read back as CommonMark gave the same HTML for 390.
+
+**Deliberate differences, by the owner's answers.**
+- D1 Code fences only at a line start, as CommonMark. Ends the 0.8.0 "``` anywhere on a line" rule.
+- D2 A new line in a paragraph is a line break (`<br>`), not a soft break. Kept.
+- D3 Blank lines kept as `<p>&nbsp;</p>`. Kept.
+- D4 Headings `#` to `######` and setext headings, as CommonMark. First one live send to `48:notes`, confirmed by the owner at the time, to see how Teams shows `<h4>`–`<h6>`.
+- D5 An image is sent as a link to it, with the alt text as the link text.
+- D6 Raw HTML, inline or as a block, stays escaped text.
+- D7 Links only to `http`, `https` and `mailto:`.
+- D8 `~~` strike kept (a GFM extension); the spec examples it changes are listed as deliberate.
+- D9 Control characters and lone C1 bytes still refused.
+- D10 Tables out of scope.
+- D11, D12 Indented code, tabs, lazy continuation lines, entities, autolinks, reference links and hard breaks as CommonMark.
+- D13 A mark that starts or ends at punctuation beside a letter stays a `messages` known limit.
+
+**Tests.** `lib/md/test/spec-0.31.2.json`, the spec's examples, checked in with a CC BY-SA 4.0 notice (`lib/md/test/NOTICE`) and read with `@embedFile`. One test runs every example through `writeMarkdownAsHtml` and compares with the spec's HTML in Teams' names (`strong` → `b`, `em` → `i`, `<pre><code>` → `<pre>`, `<hr />` → `<hr>`), with D2 and D3 applied. Examples that don't match yet are listed by number with a reason, "pending A2" or "deliberate D5"; the test fails if a listed example passes or an unlisted one fails. Each chunk first takes its examples off the list (red), then makes them pass. At the end only deliberate ones stay listed. The link examples' relative addresses need D7 relaxed in the test: `writeMarkdown` takes the link policy (`.web` for `send`, `.any` for the test), decided at the boundary.
+
+**Design.** A new `lib/md/src/Blocks.zig` reads a message into blocks as the spec's appendix "A parsing strategy" does (open containers, lazy continuation, then leaf blocks), into fixed arrays: blocks, and the paragraph and heading text with container prefixes taken off. `teams_html.zig` writes the blocks; inline text is read per paragraph, not per line, with `\n` written as `<br>` (D2). Limits, as for links: the message at most `send`'s 16 KiB, a nesting depth and a block count, past which the rest is text.
+
+**Chunks** (test-first; a full test run before each commit; the gate after each phase):
+- A0 the spec test, its list and the link policy (all of today's failures listed, so it starts green).
+- A1 containers: paragraphs, blank lines, block quotes, lazy continuation; inline text per paragraph.
+- A2 list items and lists (indentation, tight and loose, start numbers).
+- A3 ATX and setext headings, thematic breaks.
+- A4 fenced code at a line start (D1) and indented code.
+- A5 tabs.
+- A6 link reference definitions.
+- B1 entities and numeric references; B2 the rest of backslash escapes, hard line breaks; B3 autolinks; B4 links in full (titles, reference links, D7); B5 images (D5); B6 raw HTML (D6); B7 code span edges.
+- C1 `messages` escapes literal markers in text; C2 `<hr>`; C3 loose lists and items with several paragraphs; C4 images and link titles; C5 `<h4>`–`<h6>`. Read back through `send`'s own parser once it conforms.
+
 ## 0.12.0 gate
 
 - **Round 1** (mr-review, STYLE.md and Tiger Style reviews of `62df671..c779e8c`).
