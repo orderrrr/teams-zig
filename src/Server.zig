@@ -335,6 +335,8 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ (a link title is kept), `<https://…>` and `<name@example.com>` as links to themselves,
 ++
+    \\ `[text][label]` and `[label]` links to a `[label]: https://…` line, which shows nothing,
+++
     \\ `![alt](https://…)` as a link to the image named by its alt text, `# ` to `###### `
 ++
     \\ headings (the space is needed) or a line of `=` or `-` under text, a line of three
@@ -904,6 +906,8 @@ const tools_list_expected =
     \\ follow text), `[text](https://…)`, `[text](<https://…>)`, `http` or `mailto:` links
 ++
     \\ (a link title is kept), `<https://…>` and `<name@example.com>` as links to themselves,
+++
+    \\ `[text][label]` and `[label]` links to a `[label]: https://…` line, which shows nothing,
 ++
     \\ `![alt](https://…)` as a link to the image named by its alt text, `# ` to `###### `
 ++

@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const Blocks = @import("Blocks.zig");
+const References = @import("References.zig");
 const entities = @import("entities.zig");
 const Emphasis = @import("Emphasis.zig");
 const link_syntax = @import("link_syntax.zig");
@@ -21,9 +22,12 @@ pub fn writeMarkdown(
     std.debug.assert(text.len <= Blocks.text_size_max);
     var blocks: Blocks = undefined;
     blocks.read(text);
+    var references: References = undefined;
+    references.read(&blocks);
     var out: MarkdownBlocks = .{
         .writer = writer,
         .blocks = &blocks,
+        .references = &references,
         .link_policy = link_policy,
     };
     try out.writeAll();
@@ -66,6 +70,7 @@ fn backtickRunFind(text: []const u8, search_start: u32, run_len: u32) ?u32 {
 const MarkdownBlocks = struct {
     writer: *std.Io.Writer,
     blocks: *const Blocks,
+    references: *const References,
     link_policy: LinkPolicy,
     /// The open containers, outermost first.
     containers: [Blocks.frame_count_max]Container = undefined,
@@ -221,7 +226,10 @@ const MarkdownBlocks = struct {
     fn writeInlineLines(out: *MarkdownBlocks, lines: Blocks.Lines) std.Io.Writer.Error!void {
         var buffer: [Blocks.text_size_max]u8 = undefined;
         const content = std.mem.trimEnd(u8, out.blocks.linesJoin(lines, &buffer), " \t");
-        try writeInline(out.writer, content, out.link_policy);
+        try writeInline(out.writer, content, .{
+            .link_policy = out.link_policy,
+            .definitions = out.references.list(),
+        });
     }
 };
 
@@ -234,11 +242,11 @@ const inline_special = "\\`[*_~\n&<!";
 fn writeInline(
     writer: *std.Io.Writer,
     line: []const u8,
-    link_policy: LinkPolicy,
+    context: LinkContext,
 ) std.Io.Writer.Error!void {
     std.debug.assert(line.len <= std.math.maxInt(u32));
     var links_buffer: [link_count_max]Link = undefined;
-    const links = linksFind(line, link_policy, &links_buffer);
+    const links = linksFind(line, context, &links_buffer);
     var emphasis: Emphasis = .{};
     emphasisFind(&emphasis, line, links);
     var state: Inline = .{
@@ -248,10 +256,17 @@ fn writeInline(
         .end = @intCast(line.len),
         .links = links,
         .emphasis = &emphasis,
-        .link_policy = link_policy,
+        .link_policy = context.link_policy,
     };
     try state.writeAll();
 }
+
+/// What decides a paragraph's links beyond its text.
+const LinkContext = struct {
+    link_policy: LinkPolicy,
+    /// The message's link reference definitions.
+    definitions: []const References.Definition = &.{},
+};
 
 /// Reads the line's marker runs into `emphasis` and pairs them: the text of each link or image
 /// apart, as a link can't share a pair with what's outside it, then the rest of the line. An
@@ -498,7 +513,7 @@ const Inline = struct {
         state.link_next += 1 + @as(u32, @intCast(inner.len));
         std.debug.assert(state.line[link.close] == ']');
         std.debug.assert(link.close < link.end);
-        std.debug.assert(state.line[link.end - 1] == ')');
+        std.debug.assert(std.mem.indexOfScalar(u8, ")]", state.line[link.end - 1]) != null);
 
         var tags_dropped: TagsDropped = .{ .out = state.writer };
         var text_state: Inline = .{
@@ -523,10 +538,10 @@ const Inline = struct {
             try text_state.writeAll();
         } else {
             try state.writer.writeAll("<a href=\"");
-            try writeHref(state.writer, link.url(state.line), .link);
+            try writeHref(state.writer, link.url, .link);
             if (link.title) |title| {
                 try state.writer.writeAll("\" title=\"");
-                try writeDecoded(state.writer, state.line[title.start..title.end]);
+                try writeDecoded(state.writer, title);
             }
             try state.writer.writeAll("\">");
             try text_state.writeAll();
@@ -638,28 +653,27 @@ const TagsDropped = struct {
     }
 };
 
-/// The most links found on a line; past it, the rest of the line is text. `send` takes at most
-/// 16 KiB and the shortest web link, `link_shortest`, takes 13 bytes, so this finds every link
-/// `send` makes in any message of web links (`commands.zig` asserts it).
-pub const link_count_max = 1280;
-/// The shortest web link, for the bound above.
-pub const link_shortest = "[x](http://a)";
+/// The most links found on a line; past it, the rest of the line is text. A text is at most
+/// 16 KiB and the shortest link, `link_shortest`, takes 3 bytes, so this finds every link in
+/// any text (`commands.zig` asserts it for `send`).
+pub const link_count_max = Blocks.text_size_max / link_shortest.len + 1;
+/// The shortest link: a reference link, for the bound above.
+pub const link_shortest = "[x]";
 /// How deep `[` nest; past it, the rest of the line is text. CommonMark sets no limit; this
 /// bounds the work.
 const link_depth_max = 32;
 
 /// A link or image on a line: `line[open]` is its `[`, after the `!` of an image,
-/// `line[close]` its `]`, and it ends before `line[end]`, just after its `)`. Its address, `\`
-/// escapes still in it, is `line[url_start..url_end]`. `kept`: `send` writes it as a link; else
-/// it is text.
+/// `line[close]` its `]`, and it ends before `line[end]`, just after its `)`, or a reference
+/// link's last `]`. `kept`: `send` writes it as a link; else it is text.
 const Link = struct {
     open: u32,
     close: u32,
     end: u32,
-    url_start: u32,
-    url_end: u32,
-    /// Its title's text, in `line`.
-    title: ?TextSpan,
+    /// Its address and title's text, `\` escapes and references still in them: in the line,
+    /// or in the definition a reference link names.
+    url: []const u8,
+    title: ?[]const u8,
     image: bool,
     kept: bool,
 
@@ -668,23 +682,19 @@ const Link = struct {
         return link.open - @intFromBool(link.image);
     }
 
-    fn url(link: *const Link, line: []const u8) []const u8 {
-        return line[link.url_start..link.url_end];
-    }
-
     /// Whether `send` writes it as a link: it has text, and an address `link_policy` allows. An
     /// `<a>` with no text is a link no one can see.
-    fn sendable(link: *const Link, line: []const u8, link_policy: LinkPolicy) bool {
+    fn sendable(link: *const Link, link_policy: LinkPolicy) bool {
         if (link.close == link.open + 1) return false;
         return switch (link_policy) {
-            .web => linksFindAllowed(link.url(line)),
+            .web => linksFindAllowed(link.url),
             .any => true,
         };
     }
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Link) == 36);
+    std.debug.assert(@sizeOf(Link) == 48);
 }
 
 /// The links and images inside `link`'s text: those at the start of `after`, the links listed
@@ -708,11 +718,16 @@ fn linksInside(after: []const Link, link: Link) []const Link {
 /// way.
 fn linksFind(
     line: []const u8,
-    link_policy: LinkPolicy,
+    context: LinkContext,
     buffer: *[link_count_max]Link,
 ) []const Link {
     std.debug.assert(line.len <= std.math.maxInt(u32));
-    var find: LinksFind = .{ .line = line, .link_policy = link_policy, .links = buffer };
+    var find: LinksFind = .{
+        .line = line,
+        .link_policy = context.link_policy,
+        .definitions = context.definitions,
+        .links = buffer,
+    };
     find.run();
     return buffer[0..find.links_count];
 }
@@ -721,6 +736,7 @@ fn linksFind(
 const LinksFind = struct {
     line: []const u8,
     link_policy: LinkPolicy,
+    definitions: []const References.Definition,
     links: *[link_count_max]Link,
     links_count: u32 = 0,
     /// The `[` and `![` still open, outermost first.
@@ -793,10 +809,11 @@ const LinksFind = struct {
             std.debug.assert(!opener.image);
             return;
         }
-        var link = linksFindAt(find.line, .{ .open = opener.index, .close = close_index }) orelse
-            return;
+        const brackets: LinkBrackets = .{ .open = opener.index, .close = close_index };
+        var link = linksFindAt(find.line, brackets) orelse
+            linksFindReference(find.line, brackets, find.definitions) orelse return;
         link.image = opener.image;
-        link.kept = link.sendable(find.line, find.link_policy);
+        link.kept = link.sendable(find.link_policy);
 
         // Every `[` still open holds this link now, so none is a link; an image may hold one.
         // Its address is not searched for brackets.
@@ -823,6 +840,46 @@ const LinksFind = struct {
         find.index = link.end;
     }
 };
+
+/// The reference link that `brackets` make with what follows them, as CommonMark reads one,
+/// or null: `[text][label]`, or `[text][]` or `[text]`, whose text is the label; the label
+/// names one of `definitions`. A full reference's label naming none makes no link, not even
+/// one whose text is the label.
+fn linksFindReference(
+    line: []const u8,
+    brackets: LinkBrackets,
+    definitions: []const References.Definition,
+) ?Link {
+    const after = brackets.close + 1;
+    var label = line[brackets.open + 1 .. brackets.close];
+    var end = after;
+    var label_is_text = true;
+    if (std.mem.startsWith(u8, line[after..], "[]")) {
+        end = after + 2;
+    } else if (std.mem.startsWith(u8, line[after..], "[")) {
+        if (link_syntax.labelEnd(line, after)) |label_end| {
+            label = line[after + 1 .. label_end - 1];
+            end = label_end;
+            label_is_text = false;
+        }
+    }
+    if (label_is_text) {
+        // Text is a label if no `[` or `]` but escaped ones is in it, and so on.
+        const text_end = link_syntax.labelEnd(line, brackets.open) orelse return null;
+        if (text_end != after) return null;
+    }
+    const definition = References.find(definitions, label) orelse return null;
+    return .{
+        .open = brackets.open,
+        .close = brackets.close,
+        .end = end,
+        .url = definition.url,
+        .title = definition.title,
+        // `LinksFind.close` sets them.
+        .image = false,
+        .kept = false,
+    };
+}
 
 /// Where a link's brackets are: `line[open]` is its `[`, `line[close]` its `]`.
 const LinkBrackets = struct {
@@ -852,12 +909,11 @@ fn linksFindAt(line: []const u8, brackets: LinkBrackets) ?Link {
         .open = open,
         .close = close,
         .end = end,
-        .url_start = url_start,
-        .url_end = url_end,
-        .title = if (target.title) |title| .{
-            .start = target_start + title.start,
-            .end = target_start + title.end,
-        } else null,
+        .url = line[url_start..url_end],
+        .title = if (target.title) |title|
+            line[target_start + title.start .. target_start + title.end]
+        else
+            null,
         // `LinksFind.close` sets them.
         .image = false,
         .kept = false,
@@ -1084,13 +1140,14 @@ test {
     // The spec's examples test `writeMarkdown`.
     _ = @import("spec_test.zig");
     _ = entities;
+    _ = References;
 }
 
 fn expectInline(line: []const u8, expected_html: []const u8) !void {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
-    try writeInline(&out.writer, line, .web);
+    try writeInline(&out.writer, line, .{ .link_policy = .web });
     try std.testing.expectEqualStrings(expected_html, out.written());
 }
 
@@ -1098,7 +1155,7 @@ fn expectInline(line: []const u8, expected_html: []const u8) !void {
 fn expectInlineRoundTrip(line: []const u8, shown: []const u8) !void {
     var html: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html.deinit();
-    try writeInline(&html.writer, line, .web);
+    try writeInline(&html.writer, line, .{ .link_policy = .web });
 
     var back: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer back.deinit();
@@ -1494,20 +1551,21 @@ test "writeInline finds no link after a [ nested past its depth limit" {
 }
 
 test "writeInline writes links past its count limit as text" {
+    const link = "[x](http://a)";
     const count = link_count_max + 1;
     const line = comptime build: {
-        @setEvalBranchQuota(count * link_shortest.len * 4);
-        var bytes: [count * link_shortest.len]u8 = undefined;
+        @setEvalBranchQuota(count * link.len * 4);
+        var bytes: [count * link.len]u8 = undefined;
         for (0..count) |index| {
-            @memcpy(bytes[index * link_shortest.len ..][0..link_shortest.len], link_shortest);
+            @memcpy(bytes[index * link.len ..][0..link.len], link);
         }
         break :build bytes;
     };
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
-    try writeInline(&out.writer, &line, .web);
+    try writeInline(&out.writer, &line, .{ .link_policy = .web });
     try std.testing.expectEqual(link_count_max, std.mem.count(u8, out.written(), "<a href="));
-    try std.testing.expect(std.mem.endsWith(u8, out.written(), "</a>" ++ link_shortest));
+    try std.testing.expect(std.mem.endsWith(u8, out.written(), "</a>" ++ link));
 }
 
 /// HTML through `messages` and back through `send` gives the same HTML.
@@ -1518,7 +1576,7 @@ fn expectHtmlRoundTrip(html_in: []const u8) !void {
 
     var html_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html_out.deinit();
-    try writeInline(&html_out.writer, shown.written(), .web);
+    try writeInline(&html_out.writer, shown.written(), .{ .link_policy = .web });
     try std.testing.expectEqualStrings(html_in, html_out.written());
 }
 
@@ -1530,7 +1588,7 @@ fn expectMarkdownRoundTrip(html_in: []const u8, html_expected: []const u8) !void
 
     var html_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html_out.deinit();
-    try writeInline(&html_out.writer, shown.written(), .web);
+    try writeInline(&html_out.writer, shown.written(), .{ .link_policy = .web });
     try std.testing.expectEqualStrings(html_expected, html_out.written());
 }
 
@@ -1594,6 +1652,22 @@ fn expectRoundTripShown(text: []const u8, shown: []const u8) !void {
     defer back.deinit();
     try markdown.writeHtml(&back.writer, html.written());
     try std.testing.expectEqualStrings(shown, back.written());
+}
+
+test "writeMarkdown links a reference link to its definition, as CommonMark does" {
+    const definition = "\n\n[ref]: https://z.example/a 'the title'";
+    const anchor = "<a href=\"https://z.example/a\" title=\"the title\">";
+    try expectMarkdown("[ref]" ++ definition, "<p>" ++ anchor ++ "ref</a></p>");
+    try expectMarkdown("[*text*][ REF ]" ++ definition, "<p>" ++ anchor ++ "<i>text</i></a></p>");
+    try expectMarkdown("[Ref][]" ++ definition, "<p>" ++ anchor ++ "Ref</a></p>");
+    try expectMarkdown("![alt][ref]" ++ definition, "<p>" ++ anchor ++ "alt</a></p>");
+    try expectMarkdown(
+        "[ref](not a link)" ++ definition,
+        "<p>" ++ anchor ++ "ref</a>(not a link)</p>",
+    );
+    // A full reference to no definition is text, and its text is no shortcut.
+    try expectMarkdown("[ref][other]" ++ definition, "<p>[ref][other]</p>");
+    try expectMarkdown("[ref]\n\n[ref]: ftp://z.example/a", "<p>[ref]</p>");
 }
 
 test "writeMarkdown writes nothing for link reference definitions" {
@@ -1826,7 +1900,7 @@ test "a random link messages shows goes back through send to the same address" {
 
         var html_out_buffer: [2 * round_trip_html_buffer_size]u8 = undefined;
         var html_out: std.Io.Writer = .fixed(&html_out_buffer);
-        try writeInline(&html_out, shown.buffered(), .web);
+        try writeInline(&html_out, shown.buffered(), .{ .link_policy = .web });
 
         // The text may come back with marks for its `*`, `_` and `~`; the address may not change.
         try std.testing.expect(std.mem.startsWith(u8, html_out.buffered(), link_start.buffered()));
