@@ -25,8 +25,10 @@ const Reason = enum {
     b4_links,
     b5_images,
     b6_raw_html,
-    b7_code_spans,
-    b8_emphasis,
+    /// A known limit: a space or punctuation past ASCII counts as a letter when marks pair.
+    limit_unicode_flanking,
+    /// The owner's D14: an info string of more than one word is the code block's first line.
+    deliberate_d14_info_string,
 };
 
 const Listed = struct {
@@ -46,7 +48,7 @@ const listed = [_]Listed{
         16, 20, 21, 22, 23, 634, 637, 639, 642, 643,
     } },
     .{ .reason = .b3_autolinks, .examples = &.{
-        594, 595, 596, 597, 598, 599, 600, 601, 603, 604, 605,
+        346, 480, 481, 594, 595, 596, 597, 598, 599, 600, 601, 603, 604, 605,
     } },
     .{ .reason = .b4_links, .examples = &.{
         482, 484, 487, 489, 491, 494, 502, 503, 504, 505, 506, 507, 509, 510,
@@ -63,14 +65,14 @@ const listed = [_]Listed{
         148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161,
         162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
         176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189,
-        190, 191, 308, 309, 613, 614, 615, 616, 617, 623, 625, 626, 627, 628,
-        629, 630, 631,
+        190, 191, 308, 309, 344, 475, 476, 477, 613, 614, 615, 616, 617, 623,
+        625, 626, 627, 628, 629, 630, 631,
     } },
-    .{ .reason = .b7_code_spans, .examples = &.{
-        344, 346,
+    .{ .reason = .limit_unicode_flanking, .examples = &.{
+        353, 354,
     } },
-    .{ .reason = .b8_emphasis, .examples = &.{
-        353, 354, 475, 476, 477, 480, 481,
+    .{ .reason = .deliberate_d14_info_string, .examples = &.{
+        143, 146,
     } },
 };
 
@@ -85,6 +87,10 @@ test "send follows the CommonMark 0.31.2 spec's examples, but for the listed one
     const allocator = std.testing.allocator;
     const parsed = try std.json.parseFromSlice([]const Example, allocator, spec_json, .{
         .ignore_unknown_fields = true,
+        .duplicate_field_behavior = .@"error",
+        .allocate = .alloc_always,
+        .max_value_len = null,
+        .parse_numbers = true,
     });
     defer parsed.deinit();
 
@@ -101,8 +107,12 @@ test "send follows the CommonMark 0.31.2 spec's examples, but for the listed one
         try writeWanted(&want.writer, example.html);
 
         const matches = std.mem.eql(u8, got.written(), want.written());
-        const reason = listedReason(example.example);
-        if (matches == (reason == null)) continue;
+        const expected_match = listedReason(example.example) == null;
+        if (matches) {
+            if (expected_match) continue;
+        } else {
+            if (!expected_match) continue;
+        }
         unexpected_count += 1;
         if (matches) {
             std.debug.print("example {d} ({s}) matches now: take it off the list\n", .{
@@ -134,7 +144,7 @@ fn writeGot(writer: *std.Io.Writer, html: []const u8) std.Io.Writer.Error!void {
 /// The spec's HTML as `send` writes it: Teams' tag names, code blocks as bare `<pre>`, no line
 /// breaks between blocks, and a line break in a paragraph as `<br>` (D2).
 fn writeWanted(writer: *std.Io.Writer, html: []const u8) std.Io.Writer.Error!void {
-    var index: usize = 0;
+    var index: u32 = 0;
     var in_pre = false;
     while (index < html.len) {
         if (wantedReplacement(html[index..])) |replacement| {
@@ -164,7 +174,7 @@ fn writeWanted(writer: *std.Io.Writer, html: []const u8) std.Io.Writer.Error!voi
 }
 
 const Replacement = struct {
-    from_len: usize,
+    from_len: u32,
     to: []const u8,
 };
 
@@ -182,14 +192,15 @@ fn wantedReplacement(html: []const u8) ?Replacement {
     };
     for (pairs) |pair| {
         if (std.mem.startsWith(u8, html, pair[0])) {
-            return .{ .from_len = pair[0].len, .to = pair[1] };
+            return .{ .from_len = @intCast(pair[0].len), .to = pair[1] };
         }
     }
     // `<pre><code>`, with or without a language class.
     if (std.mem.startsWith(u8, html, "<pre><code")) {
-        const end = std.mem.indexOfScalar(u8, html, '>').?;
-        const code_end = std.mem.indexOfScalarPos(u8, html, end + 1, '>').?;
-        return .{ .from_len = code_end + 1, .to = "<pre>" };
+        // The spec's `<pre><code…>` always closes both tags on its line.
+        const end = std.mem.indexOfScalar(u8, html, '>') orelse unreachable;
+        const code_end = std.mem.indexOfScalarPos(u8, html, end + 1, '>') orelse unreachable;
+        return .{ .from_len = @intCast(code_end + 1), .to = "<pre>" };
     }
     return null;
 }

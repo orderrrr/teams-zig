@@ -61,8 +61,23 @@ fn tagMarkOpenItalicWordAfter(after: []const u8) bool {
     var closers: std.EnumSet(Mark) = .empty;
     while (reader.next()) |token| switch (token) {
         .tag => |next_tag| {
-            const mark = tagMark(&next_tag) orelse continue;
-            if (!closed) {
+            if (closed) {
+                // A line ends here, so no word touches the italic; this also keeps the
+                // look-ahead within the line, not the rest of a long message.
+                if (tagEndsLine(&next_tag)) return false;
+                const mark = tagMark(&next_tag) orelse continue;
+                if (next_tag.closing) {
+                    closers.insert(mark);
+                    continue;
+                }
+                if (mark == .italic) {
+                    if (closers.count() == 0) closed = false;
+                    continue;
+                }
+                if (!closers.contains(mark)) return false;
+                closers.remove(mark);
+            } else {
+                const mark = tagMark(&next_tag) orelse continue;
                 if (mark != .italic) continue;
                 if (!next_tag.closing) {
                     depth += 1;
@@ -73,24 +88,25 @@ fn tagMarkOpenItalicWordAfter(after: []const u8) bool {
                     continue;
                 }
                 depth -= 1;
-                continue;
             }
-            if (next_tag.closing) {
-                closers.insert(mark);
-                continue;
-            }
-            if (mark == .italic) {
-                if (closers.count() == 0) closed = false;
-                continue;
-            }
-            if (!closers.contains(mark)) return false;
-            closers.remove(mark);
         },
         .text => |run| if (closed) return tagMarkOpenItalicWordAfterText(closers, run[0]),
         .entity => |replacement| {
             if (closed) return tagMarkOpenItalicWordAfterText(closers, replacement[0]);
         },
     };
+    return false;
+}
+
+/// Whether `tag` ends the line `messages` writes: a line break or a block's edge.
+fn tagEndsLine(tag: *const html.Tag) bool {
+    const names = [_][]const u8{
+        "br", "p",  "div", "li", "ul", "ol", "pre", "blockquote", "hr",
+        "h1", "h2", "h3",  "h4", "h5", "h6",
+    };
+    for (names) |name| {
+        if (tag.is(name)) return true;
+    }
     return false;
 }
 
@@ -969,6 +985,20 @@ test "writeHtml writes italic beside a letter or digit as *, which CommonMark re
     // Beside a space, punctuation or nothing, it stays `_`.
     try expectMarkdown("<i>a</i> b, (<i>c</i>).", "_a_ b, (_c_).");
     try expectMarkdown("<b><i>a</i></b><b>b</b>", "***a*b**");
+}
+
+test "writeHtml looks for a word after an italic only on its own line" {
+    // Each italic's look-ahead stops at the line break, so a long message reads in one pass.
+    try expectMarkdown("<i>a</i><br>b", "_a_\nb");
+    const item = "<i>a</i><br>";
+    const item_count = 4000;
+    var html_buffer: [item.len * item_count]u8 = undefined;
+    var html_writer = std.Io.Writer.fixed(&html_buffer);
+    try html_writer.splatBytesAll(item, item_count);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try writeHtml(&out.writer, &html_buffer);
+    try std.testing.expectEqual(item_count, std.mem.count(u8, out.written(), "_a_"));
 }
 
 test "writeHtml fences code holding backticks with a longer run" {

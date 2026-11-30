@@ -321,21 +321,25 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ Supported: `**bold**` or `__bold__`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ ```` ``` ```` code blocks (three or more backticks anywhere on a line start one; a run of
+    \\ ```` ``` ```` or `~~~` code blocks (a line that starts with three or more of them opens
 ++
-    \\ the same length later on that line, or three or more backticks on a later line, end it;
+    \\ one and a line with at least as many closes it; one word after the opening run names the
 ++
-    \\ an unclosed one runs to the end; one word after an opening fence that doesn't close on
+    \\ language and is dropped, longer text is the first code line; an unclosed one runs to the
 ++
-    \\ its line is dropped),
+    \\ end), lines indented four spaces as code,
 ++
     \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
 ++
-    \\ `![alt](https://…)` as `!` and a link, `# ` to `### ` headings (the space is needed),
+    \\ `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is needed)
 ++
-    \\ `- `, `* ` or `+ ` lists, `1. ` or `1) ` numbered lists (Teams numbers them from 1),
+    \\ or a line of `=` or `-` under text, a line of three `-`, `*` or `_` as a rule,
 ++
-    \\ and `> ` or `>` quotes. A `\\` before punctuation shows that character as typed.
+    \\ `- `, `* ` or `+ ` lists and `1. ` or `1) ` numbered lists (another marker starts another
+++
+    \\ list; a numbered list keeps its first number; a line indented to the item's text goes on
+++
+    \\ it), and `> ` or `>` quotes. A `\\` before punctuation shows that character as typed.
 ++
     \\ A new line is a line break; a blank line is kept, and several count as one.
 ++
@@ -877,21 +881,25 @@ const tools_list_expected =
 ++
     \\ Supported: `**bold**` or `__bold__`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ ```` ``` ```` code blocks (three or more backticks anywhere on a line start one; a run of
+    \\ ```` ``` ```` or `~~~` code blocks (a line that starts with three or more of them opens
 ++
-    \\ the same length later on that line, or three or more backticks on a later line, end it;
+    \\ one and a line with at least as many closes it; one word after the opening run names the
 ++
-    \\ an unclosed one runs to the end; one word after an opening fence that doesn't close on
+    \\ language and is dropped, longer text is the first code line; an unclosed one runs to the
 ++
-    \\ its line is dropped),
+    \\ end), lines indented four spaces as code,
 ++
     \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
 ++
-    \\ `![alt](https://…)` as `!` and a link, `# ` to `### ` headings (the space is needed),
+    \\ `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is needed)
 ++
-    \\ `- `, `* ` or `+ ` lists, `1. ` or `1) ` numbered lists (Teams numbers them from 1),
+    \\ or a line of `=` or `-` under text, a line of three `-`, `*` or `_` as a rule,
 ++
-    \\ and `> ` or `>` quotes. A `\\` before punctuation shows that character as typed.
+    \\ `- `, `* ` or `+ ` lists and `1. ` or `1) ` numbered lists (another marker starts another
+++
+    \\ list; a numbered list keeps its first number; a line indented to the item's text goes on
+++
+    \\ it), and `> ` or `>` quotes. A `\\` before punctuation shows that character as typed.
 ++
     \\ A new line is a line break; a blank line is kept, and several count as one.
 ++

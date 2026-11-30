@@ -8,16 +8,22 @@ const Emphasis = @import("Emphasis.zig");
 /// Writes `text`, Markdown you typed, as a message's HTML, reading its blocks as CommonMark
 /// 0.31.2 does (`Blocks.zig`), with the owner's differences: a line break in a paragraph is
 /// `<br>` (D2), a blank line between the document's blocks stays (D3), and raw HTML is text
-/// (D6). `links` says which addresses become links.
+/// (D6). `link_policy` says which addresses become links.
 pub fn writeMarkdown(
     writer: *std.Io.Writer,
     text: []const u8,
-    links: LinkPolicy,
+    link_policy: LinkPolicy,
 ) std.Io.Writer.Error!void {
     std.debug.assert(text.len <= Blocks.text_size_max);
     var blocks: Blocks = undefined;
     blocks.read(text);
-    try writeBlocks(writer, text, &blocks, links);
+    var out: MarkdownBlocks = .{
+        .writer = writer,
+        .text = text,
+        .blocks = &blocks,
+        .link_policy = link_policy,
+    };
+    try out.writeAll();
 }
 
 /// Which link addresses `writeMarkdown` writes as links; the rest of a link is text.
@@ -48,109 +54,135 @@ fn backtickRunFind(text: []const u8, search_start: u32, run_len: u32) ?u32 {
     return null;
 }
 
-/// Writes the blocks `Blocks.read` found in `text`: containers as their tags, a paragraph's
-/// or heading's lines as inline HTML with `<br>` between them (D2), code as typed. A
-/// paragraph straight in a tight list's item has no `<p>`. A blank line before a block in the
-/// document is kept as an empty paragraph (D3).
-fn writeBlocks(
+/// The blocks `Blocks.read` found in `text`, on their way to HTML: containers as their tags, a
+/// paragraph's or heading's lines as inline HTML with `<br>` between them (D2), code as typed.
+/// A paragraph straight in a tight list's item has no `<p>`. A blank line before a block in a
+/// document, quote or item is kept as an empty paragraph (D3).
+const MarkdownBlocks = struct {
     writer: *std.Io.Writer,
     text: []const u8,
     blocks: *const Blocks,
-    links: LinkPolicy,
-) std.Io.Writer.Error!void {
-    var containers: [Blocks.depth_max + 2]Container = undefined;
-    var container_count: u32 = 0;
-    for (blocks.blocks[0..blocks.block_count]) |block| {
-        if (block.blank_before) try writer.writeAll("<p>&nbsp;</p>");
-        switch (block.kind) {
+    link_policy: LinkPolicy,
+    /// The open containers, outermost first.
+    containers: [Blocks.frame_count_max]Container = undefined,
+    container_count: u32 = 0,
+
+    const Container = enum { quote, list_tight, list_loose, item, item_tight };
+
+    fn writeAll(out: *MarkdownBlocks) std.Io.Writer.Error!void {
+        for (out.blocks.blocks[0..out.blocks.block_count]) |block| {
+            if (block.blank_before) try out.writer.writeAll("<p>&nbsp;</p>");
+            try out.writeBlock(block.kind);
+        }
+        std.debug.assert(out.container_count == 0);
+    }
+
+    fn writeBlock(out: *MarkdownBlocks, kind: Blocks.Kind) std.Io.Writer.Error!void {
+        switch (kind) {
             .quote_open => {
-                try writer.writeAll("<blockquote>");
-                containers[container_count] = .quote;
-                container_count += 1;
+                try out.writer.writeAll("<blockquote>");
+                out.push(.quote);
             },
             .list_open => |list| {
-                if (!list.ordered) {
-                    try writer.writeAll("<ul>");
-                } else if (list.start == 1) {
-                    try writer.writeAll("<ol>");
+                if (list.start) |start| {
+                    if (start == 1) {
+                        try out.writer.writeAll("<ol>");
+                    } else {
+                        try out.writer.print("<ol start=\"{d}\">", .{start});
+                    }
                 } else {
-                    try writer.print("<ol start=\"{d}\">", .{list.start});
+                    try out.writer.writeAll("<ul>");
                 }
-                containers[container_count] = if (list.tight) .list_tight else .list_loose;
-                container_count += 1;
+                out.push(if (list.tight) .list_tight else .list_loose);
             },
             .item_open => {
-                try writer.writeAll("<li>");
-                std.debug.assert(container_count > 0);
-                const list = containers[container_count - 1];
-                containers[container_count] = if (list == .list_tight) .item_tight else .item;
-                container_count += 1;
-            },
-            .quote_close, .list_close, .item_close => {
-                std.debug.assert(container_count > 0);
-                container_count -= 1;
-                try writer.writeAll(switch (block.kind) {
-                    .quote_close => "</blockquote>",
-                    .list_close => |list| if (list.ordered) "</ol>" else "</ul>",
-                    .item_close => "</li>",
-                    else => unreachable,
+                try out.writer.writeAll("<li>");
+                out.push(switch (out.top().?) {
+                    .list_tight => .item_tight,
+                    .list_loose => .item,
+                    .quote, .item, .item_tight => unreachable,
                 });
             },
+            .quote_close => try out.pop("</blockquote>"),
+            .list_close => |list| try out.pop(if (list.start == null) "</ul>" else "</ol>"),
+            .item_close => try out.pop("</li>"),
             .paragraph => |lines| {
-                const tight = if (container_count > 0)
-                    containers[container_count - 1] == .item_tight
-                else
-                    false;
-                if (!tight) try writer.writeAll("<p>");
-                try writeBlocksInline(writer, text, blocks, lines, links);
-                if (!tight) try writer.writeAll("</p>");
+                const tight = out.top() == .item_tight;
+                if (!tight) try out.writer.writeAll("<p>");
+                try out.writeInlineLines(lines);
+                if (!tight) try out.writer.writeAll("</p>");
             },
             .heading => |heading| {
-                try writer.print("<h{d}>", .{heading.level});
-                try writeBlocksInline(writer, text, blocks, heading.lines, links);
-                try writer.print("</h{d}>", .{heading.level});
+                try out.writer.print("<h{d}>", .{heading.level});
+                try out.writeInlineLines(heading.lines);
+                try out.writer.print("</h{d}>", .{heading.level});
             },
-            .thematic_break => try writer.writeAll("<hr>"),
-            .code => |code| {
-                try writer.writeAll("<pre>");
-                // A fenced block's first line is its info string, which Teams has no use for.
-                const skip: u32 = if (code.fenced) 1 else 0;
-                const first = code.lines.first + @min(skip, code.lines.count);
-                const end = code.lines.first + code.lines.count;
-                for (blocks.lines[first..end], first..) |line, index| {
-                    if (index > first) try writer.writeByte('\n');
-                    try writer.splatByteAll(' ', line.spaces);
-                    try writeEscaped(writer, text[line.start..line.end]);
-                }
-                try writer.writeAll("</pre>");
-            },
+            .thematic_break => try out.writer.writeAll("<hr>"),
+            .code => |code| try out.writeCode(code),
         }
     }
-    std.debug.assert(container_count == 0);
-}
 
-const Container = enum { quote, list_tight, list_loose, item, item_tight };
-
-/// A paragraph's or heading's lines, joined with line breaks and without spaces at the end,
-/// as inline HTML.
-fn writeBlocksInline(
-    writer: *std.Io.Writer,
-    text: []const u8,
-    blocks: *const Blocks,
-    lines: Blocks.Lines,
-    links: LinkPolicy,
-) std.Io.Writer.Error!void {
-    var buffer: [Blocks.text_size_max]u8 = undefined;
-    var joined = std.Io.Writer.fixed(&buffer);
-    for (blocks.lines[lines.first..][0..lines.count], 0..) |line, index| {
-        if (index > 0) joined.writeByte('\n') catch unreachable;
-        joined.writeAll(text[line.start..line.end]) catch unreachable;
+    fn top(out: *const MarkdownBlocks) ?Container {
+        if (out.container_count == 0) return null;
+        return out.containers[out.container_count - 1];
     }
-    const content = std.mem.trimEnd(u8, joined.buffered(), " \t");
-    try writeInline(writer, content, links);
-}
 
-/// The bytes that can start markup, so plain text runs up to the next of them.
+    fn push(out: *MarkdownBlocks, container: Container) void {
+        std.debug.assert(out.container_count < out.containers.len);
+        out.containers[out.container_count] = container;
+        out.container_count += 1;
+    }
+
+    fn pop(out: *MarkdownBlocks, close_tag: []const u8) std.Io.Writer.Error!void {
+        std.debug.assert(out.container_count > 0);
+        out.container_count -= 1;
+        try out.writer.writeAll(close_tag);
+    }
+
+    /// Code as typed, escaped. A fenced block's first line is its info string: one word names
+    /// the language, which Teams has no use for, and is dropped; longer text is the block's
+    /// first line, so no typed word is lost (the owner's D14).
+    fn writeCode(out: *MarkdownBlocks, code: Blocks.Code) std.Io.Writer.Error!void {
+        try out.writer.writeAll("<pre>");
+        var first = code.lines.first;
+        const end = code.lines.first + code.lines.count;
+        var written_count: u32 = 0;
+        if (code.fenced) {
+            std.debug.assert(code.lines.count > 0);
+            const info_line = out.blocks.lines[first];
+            const info = std.mem.trim(u8, out.text[info_line.start..info_line.end], " \t");
+            first += 1;
+            if (std.mem.indexOfAny(u8, info, " \t") != null) {
+                try writeEscaped(out.writer, info);
+                written_count += 1;
+            }
+        }
+        for (out.blocks.lines[first..end]) |line| {
+            if (written_count > 0) try out.writer.writeByte('\n');
+            try out.writer.splatByteAll(' ', line.spaces);
+            try writeEscaped(out.writer, out.text[line.start..line.end]);
+            written_count += 1;
+        }
+        try out.writer.writeAll("</pre>");
+    }
+
+    /// A paragraph's or heading's lines, joined with line breaks and without spaces at the end,
+    /// as inline HTML.
+    fn writeInlineLines(out: *MarkdownBlocks, lines: Blocks.Lines) std.Io.Writer.Error!void {
+        var buffer: [Blocks.text_size_max]u8 = undefined;
+        // The lines are slices of the text, in order, each but the last before a line break of
+        // its own, so joined with line breaks they fit in its size.
+        std.debug.assert(out.text.len <= buffer.len);
+        var joined = std.Io.Writer.fixed(&buffer);
+        for (out.blocks.lines[lines.first..][0..lines.count], 0..) |line, index| {
+            if (index > 0) joined.writeByte('\n') catch unreachable;
+            joined.writeAll(out.text[line.start..line.end]) catch unreachable;
+        }
+        const content = std.mem.trimEnd(u8, joined.buffered(), " \t");
+        try writeInline(out.writer, content, out.link_policy);
+    }
+};
+
 const inline_special = "\\`[*_~\n";
 
 /// Writes a paragraph's or heading's Markdown as inline HTML: `**bold**` or `__bold__`,
@@ -160,11 +192,11 @@ const inline_special = "\\`[*_~\n";
 fn writeInline(
     writer: *std.Io.Writer,
     line: []const u8,
-    policy: LinkPolicy,
+    link_policy: LinkPolicy,
 ) std.Io.Writer.Error!void {
     std.debug.assert(line.len <= std.math.maxInt(u32));
     var links_buffer: [link_count_max]Link = undefined;
-    const links = linksFind(line, policy, &links_buffer);
+    const links = linksFind(line, link_policy, &links_buffer);
     var emphasis: Emphasis = .{};
     emphasisFind(&emphasis, line, links);
     var state: Inline = .{
@@ -306,10 +338,22 @@ const Inline = struct {
         std.debug.assert(close_start > run_len);
         std.debug.assert(close_start + run_len <= text.len);
         try state.writer.writeAll("<code>");
-        try writeEscapedCode(state.writer, nextCodeTrim(text[run_len..close_start]));
+        try nextCodeWrite(state.writer, nextCodeTrim(text[run_len..close_start]));
         try state.writer.writeAll("</code>");
         state.index += close_start + run_len;
         return true;
+    }
+
+    /// Writes code as `writeEscaped` does, with each line break as a space, as CommonMark reads a
+    /// code span.
+    fn nextCodeWrite(writer: *std.Io.Writer, code: []const u8) std.Io.Writer.Error!void {
+        var lines = std.mem.splitScalar(u8, code, '\n');
+        var first = true;
+        while (lines.next()) |line| {
+            if (!first) try writer.writeByte(' ');
+            first = false;
+            try writeEscaped(writer, line);
+        }
     }
 
     /// Code with one space dropped from each end when both ends have one and it isn't all
@@ -437,11 +481,11 @@ const Link = struct {
         return line[link.url_start..link.url_end];
     }
 
-    /// Whether `send` writes it as a link: it has text, and an address `policy` allows. An
+    /// Whether `send` writes it as a link: it has text, and an address `link_policy` allows. An
     /// `<a>` with no text is a link no one can see.
-    fn sendable(link: *const Link, line: []const u8, policy: LinkPolicy) bool {
+    fn sendable(link: *const Link, line: []const u8, link_policy: LinkPolicy) bool {
         if (link.close == link.open + 1) return false;
-        return switch (policy) {
+        return switch (link_policy) {
             .web => linksFindAllowed(link.url(line)),
             .any => true,
         };
@@ -460,11 +504,11 @@ comptime {
 /// (`Link.sendable`), so that one it doesn't is written as text the same way.
 fn linksFind(
     line: []const u8,
-    policy: LinkPolicy,
+    link_policy: LinkPolicy,
     buffer: *[link_count_max]Link,
 ) []const Link {
     std.debug.assert(line.len <= std.math.maxInt(u32));
-    var find: LinksFind = .{ .line = line, .policy = policy, .links = buffer };
+    var find: LinksFind = .{ .line = line, .link_policy = link_policy, .links = buffer };
     find.run();
     return buffer[0..find.links_count];
 }
@@ -472,7 +516,7 @@ fn linksFind(
 /// The state of one `linksFind` pass.
 const LinksFind = struct {
     line: []const u8,
-    policy: LinkPolicy,
+    link_policy: LinkPolicy,
     links: *[link_count_max]Link,
     links_count: u32 = 0,
     /// The `[` still open, outermost first.
@@ -521,7 +565,7 @@ const LinksFind = struct {
         if (opener.holds_link) return;
         var link = linksFindAt(find.line, .{ .open = opener.index, .close = close_index }) orelse
             return;
-        link.kept = link.sendable(find.line, find.policy);
+        link.kept = link.sendable(find.line, find.link_policy);
 
         // Every `[` still open holds this link now, so none is a link; its address is not
         // searched for brackets.
@@ -728,18 +772,6 @@ fn linksFindAllowed(url: []const u8) bool {
     return std.mem.trim(u8, after_scheme, " ").len > 0;
 }
 
-/// Writes code as `writeEscaped` does, with each line break as a space, as CommonMark reads a
-/// code span.
-fn writeEscapedCode(writer: *std.Io.Writer, code: []const u8) std.Io.Writer.Error!void {
-    var lines = std.mem.splitScalar(u8, code, '\n');
-    var first = true;
-    while (lines.next()) |line| {
-        if (!first) try writer.writeByte(' ');
-        first = false;
-        try writeEscaped(writer, line);
-    }
-}
-
 /// Writes text with `&`, `<`, `>` and `"` as entities.
 fn writeEscaped(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
     std.debug.assert(text.len <= std.math.maxInt(u32));
@@ -760,6 +792,11 @@ fn writeEscaped(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!vo
 }
 
 const markdown = @import("markdown.zig");
+
+test {
+    // The spec's examples test `writeMarkdown`.
+    _ = @import("spec_test.zig");
+}
 
 fn expectInline(line: []const u8, expected_html: []const u8) !void {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
@@ -1240,9 +1277,11 @@ test "writeMarkdown writes headings, quotes and lists as CommonMark reads them" 
     );
     // A blank line between items makes the list loose: its items' text is in paragraphs.
     try expectMarkdown("- a\n\n- b", "<ul><li><p>a</p></li><li><p>b</p></li></ul>");
+    // The blank line in the item stays, as in the document (D3).
     try expectMarkdown("- a\n  - b\n\n  c",
-        \\<ul><li><p>a</p><ul><li>b</li></ul><p>c</p></li></ul>
+        \\<ul><li><p>a</p><ul><li>b</li></ul><p>&nbsp;</p><p>c</p></li></ul>
     );
+    try expectMarkdown("> a\n>\n> b", "<blockquote><p>a</p><p>&nbsp;</p><p>b</p></blockquote>");
     try expectMarkdown("***", "<hr>");
 }
 
@@ -1250,7 +1289,14 @@ test "writeMarkdown fences code only at a line start, as CommonMark does (D1)" {
     try expectMarkdown("```zig\nfake\n```", "<pre>fake</pre>");
     try expectMarkdown("````\nfake\n````", "<pre>fake</pre>");
     try expectMarkdown("~~~\nfake\n~~~", "<pre>fake</pre>");
+    // One word after the opening fence names the language and is dropped; longer text is the
+    // block's first line, so no typed word is lost (D14).
+    try expectMarkdown("``` run this now\nfake\n```", "<pre>run this now\nfake</pre>");
+    try expectMarkdown("```zig \nfake\n```", "<pre>fake</pre>");
+    try expectMarkdown("~~~ run this now", "<pre>run this now</pre>");
     try expectMarkdown("    fake\n      more", "<pre>fake\n  more</pre>");
+    // Indented code's last lines of only spaces are dropped.
+    try expectMarkdown("    fake\n      \nafter", "<pre>fake</pre><p>&nbsp;</p><p>after</p>");
     // Backticks inside a line make a code span, or are text.
     try expectMarkdown("```ls -la```\nfake", "<p><code>ls -la</code><br>fake</p>");
     try expectMarkdown("fake: ```ls -la``` after", "<p>fake: <code>ls -la</code> after</p>");
@@ -1275,7 +1321,7 @@ test "writeMarkdown reads a backslash before a backtick as text, so no fence sta
 }
 
 /// `text` `count` times, as Zig 0.17 has no `**`.
-fn repeat(comptime text: []const u8, comptime count: usize) [text.len * count]u8 {
+fn repeat(comptime text: []const u8, comptime count: u32) [text.len * count]u8 {
     @setEvalBranchQuota(text.len * count * 2 + 1000);
     var result: [text.len * count]u8 = undefined;
     for (0..count) |index| @memcpy(result[index * text.len ..][0..text.len], text);
@@ -1293,7 +1339,7 @@ test "writeMarkdown nests containers up to its depth limit, then reads the rest 
 test "writeMarkdown keeps all the text past its block limit, as one paragraph" {
     // Each line opens a list in a list item: more blocks than the limit allows in 16 KiB.
     const item = "- - a\n";
-    const item_count = Blocks.text_size_max / item.len;
+    const item_count = @divFloor(Blocks.text_size_max, item.len);
     const text = repeat(item, item_count);
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
@@ -1301,6 +1347,27 @@ test "writeMarkdown keeps all the text past its block limit, as one paragraph" {
     // No tag holds an `a`, so each one is an item's text.
     try std.testing.expectEqual(item_count, std.mem.count(u8, out.written(), "a"));
     try std.testing.expect(std.mem.endsWith(u8, out.written(), "</p>"));
+}
+
+test "writeMarkdown keeps all the text at its block limit's edge, where each line opens a list" {
+    // `-` and `*` alone each open a list and an empty item: four blocks a line. Every count of
+    // lines around the limit, both parities, keeps each line as an item, as text, or as the
+    // `-` under a paragraph that makes it a heading.
+    const line_count_limit = @divFloor(Blocks.block_count_max, 4);
+    var line_count: u32 = line_count_limit - 8;
+    while (line_count < line_count_limit + 8) : (line_count += 1) {
+        var text_buffer: [Blocks.text_size_max]u8 = undefined;
+        var text = std.Io.Writer.fixed(&text_buffer);
+        for (0..line_count) |index| try text.writeAll(if (index % 2 == 0) "-\n" else "*\n");
+        var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer out.deinit();
+        try writeMarkdown(&out.writer, text.buffered(), .web);
+        const items = std.mem.count(u8, out.written(), "<li>");
+        const markers = std.mem.count(u8, out.written(), "-") +
+            std.mem.count(u8, out.written(), "*");
+        const underlines = std.mem.count(u8, out.written(), "<h2>");
+        try std.testing.expectEqual(line_count, items + markers + underlines);
+    }
 }
 
 test "writeMarkdown fences code as typed and closes an unclosed fence" {
