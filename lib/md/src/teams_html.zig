@@ -5,6 +5,9 @@ const std = @import("std");
 const Blocks = @import("Blocks.zig");
 const entities = @import("entities.zig");
 const Emphasis = @import("Emphasis.zig");
+const link_syntax = @import("link_syntax.zig");
+const escapeLen = link_syntax.escapeLen;
+const TextSpan = link_syntax.TextSpan;
 
 /// Writes `text`, Markdown you typed, as a message's HTML, reading its blocks as CommonMark
 /// 0.31.2 does (`Blocks.zig`), with the owner's differences: a line break in a paragraph is
@@ -921,129 +924,30 @@ const LinkTarget = struct {
     len_written: u32,
 };
 
-/// Bytes `start` to `end` of a line.
-const TextSpan = struct {
-    start: u32,
-    end: u32,
-};
-
 /// The address and optional title at the start of `text`, just after the link's `(`, as
-/// CommonMark reads them: spaces or tabs, here and below with at most one line ending; then `<…>` up to the first `>` with no `\` before
-/// it (no `<` or line break inside), or a bare address with no space or control character
-/// whose parentheses pair up or are escaped; then, after spaces or tabs, an optional title in
-/// `"…"`, `'…'` or `(…)`; then spaces or tabs and `)`.
+/// CommonMark reads them (see `link_syntax.zig`): spaces, an address, then after spaces an
+/// optional title, then spaces and `)`.
 fn linksFindTarget(text: []const u8) ?LinkTarget {
-    const url_start = linksFindTargetSpaces(text, 0);
-    const url = if (std.mem.startsWith(u8, text[url_start..], "<"))
-        linksFindTargetPointy(text, url_start) orelse return null
-    else
-        linksFindTargetBare(text, url_start) orelse return null;
-
-    var index = linksFindTargetSpaces(text, url.end);
+    const url_start = link_syntax.spacesEnd(text, 0);
+    const url = link_syntax.destinationAt(text, url_start) orelse return null;
+    var index = link_syntax.spacesEnd(text, url.end);
     var title: ?TextSpan = null;
     // A title needs space before it.
     if (index > url.end) {
         if (index < text.len) {
-            if (linksFindTargetTitleEnd(text, index)) |title_end| {
+            if (link_syntax.titleEnd(text, index)) |title_end| {
                 title = .{ .start = index + 1, .end = title_end - 1 };
-                index = linksFindTargetSpaces(text, title_end);
+                index = link_syntax.spacesEnd(text, title_end);
             }
         }
     }
     if (!std.mem.startsWith(u8, text[index..], ")")) return null;
     return .{
-        .url_start = url.url_start,
-        .url_end = url.url_end,
+        .url_start = url.url.start,
+        .url_end = url.url.end,
         .title = title,
         .len_written = index + 1,
     };
-}
-
-/// Where an address is in `text` (`url_start` to `url_end`), and where what follows it starts
-/// (`end`, after a `>` that closes it).
-const LinkTargetUrl = struct {
-    url_start: u32,
-    url_end: u32,
-    end: u32,
-};
-
-/// An `<…>` address at `text[start]`.
-fn linksFindTargetPointy(text: []const u8, start: u32) ?LinkTargetUrl {
-    std.debug.assert(text[start] == '<');
-    var index = start + 1;
-    while (index < text.len) {
-        switch (text[index]) {
-            '>' => return .{ .url_start = start + 1, .url_end = index, .end = index + 1 },
-            '<', '\n', '\r' => return null,
-            '\\' => index += escapeLen(text[index..]),
-            else => index += 1,
-        }
-    }
-    return null;
-}
-
-/// A bare address at `text[start]`: up to a space, a control character, or a `)` that no
-/// `(` before it in the address opened.
-fn linksFindTargetBare(text: []const u8, start: u32) ?LinkTargetUrl {
-    std.debug.assert(start <= text.len);
-    if (start < text.len) std.debug.assert(text[start] != '<');
-    var depth: u32 = 0;
-    var index = start;
-    while (index < text.len) {
-        const byte = text[index];
-        if (byte <= ' ') break;
-        if (byte == std.ascii.control_code.del) break;
-        if (byte == ')') {
-            if (depth == 0) break;
-            depth -= 1;
-        }
-        if (byte == '(') depth += 1;
-        index += if (byte == '\\') escapeLen(text[index..]) else 1;
-    }
-    if (depth > 0) return null;
-    return .{ .url_start = start, .url_end = index, .end = index };
-}
-
-/// Where the spaces and tabs from `text[start]` on end, with at most one line ending among
-/// them.
-fn linksFindTargetSpaces(text: []const u8, start: u32) u32 {
-    std.debug.assert(start <= text.len);
-    const end = std.mem.indexOfNonePos(u8, text, start, " \t") orelse text.len;
-    if (!std.mem.startsWith(u8, text[end..], "\n")) return @intCast(end);
-    const end_next = std.mem.indexOfNonePos(u8, text, end + 1, " \t") orelse text.len;
-    return @intCast(end_next);
-}
-
-/// Where a title that `text[start]` opens ends, just after its closing quote or `)`; null if
-/// `text[start]` opens none or nothing closes it. A `\` escapes the closer.
-fn linksFindTargetTitleEnd(text: []const u8, start: u32) ?u32 {
-    std.debug.assert(start < text.len);
-    const closer: u8 = switch (text[start]) {
-        '"' => '"',
-        '\'' => '\'',
-        '(' => ')',
-        else => return null,
-    };
-    var index = start + 1;
-    while (index < text.len) {
-        const byte = text[index];
-        if (byte == closer) return index + 1;
-        // A `(…)` title can't hold an unescaped `(`.
-        if (closer == ')') {
-            if (byte == '(') return null;
-        }
-        index += if (byte == '\\') escapeLen(text[index..]) else 1;
-    }
-    return null;
-}
-
-/// How many bytes a `\` at the start of `text` takes: 2 before punctuation, which it escapes,
-/// else 1.
-fn escapeLen(text: []const u8) u32 {
-    std.debug.assert(text[0] == '\\');
-    if (text.len < 2) return 1;
-    if (std.ascii.isPunctuation(text[1])) return 2;
-    return 1;
 }
 
 /// Writes a link's address as an `href`, as CommonMark's reference renderer does: a `\` before
