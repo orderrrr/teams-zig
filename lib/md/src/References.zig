@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const Blocks = @import("Blocks.zig");
+const case_fold = @import("case_fold.zig");
 const link_syntax = @import("link_syntax.zig");
 
 /// The shortest definition, `[x]:y`, and a line break.
@@ -12,12 +13,15 @@ const definition_size_min = "[x]:y\n".len;
 pub const definition_count_max = Blocks.text_size_max / definition_size_min + 1;
 /// The longest label, in bytes: 999 characters of at most 4 bytes.
 const label_size_max = 999 * 4;
+/// The longest label once normalised: case folding makes a text at most 3 times longer.
+const label_normal_size_max = case_fold.growth_max * label_size_max;
 
 definitions: [definition_count_max]Definition = undefined,
 definition_count: u32 = 0,
 /// The definitions' normalised labels, addresses and titles. They are copied from the text's
-/// paragraphs, each no longer than its lines, so they fit in its size.
-bytes: [Blocks.text_size_max]u8 = undefined,
+/// paragraphs, each no longer than its lines, and case folding makes a label at most
+/// `case_fold.growth_max` times longer, so they fit in that many times its size.
+bytes: [case_fold.growth_max * Blocks.text_size_max]u8 = undefined,
 bytes_len: u32 = 0,
 
 const References = @This();
@@ -77,7 +81,7 @@ fn copy(references: *References, text: []const u8) []const u8 {
 }
 
 fn copyLabel(references: *References, label: []const u8) []const u8 {
-    var buffer: [label_size_max]u8 = undefined;
+    var buffer: [label_normal_size_max]u8 = undefined;
     return references.copy(labelNormalize(label, &buffer));
 }
 
@@ -88,7 +92,7 @@ pub fn list(references: *const References) []const Definition {
 
 /// The first of `definitions` whose label is `label` once normalised, or null.
 pub fn find(definitions: []const Definition, label: []const u8) ?*const Definition {
-    var buffer: [label_size_max]u8 = undefined;
+    var buffer: [label_normal_size_max]u8 = undefined;
     const normalised = labelNormalize(label, &buffer);
     for (definitions) |*definition| {
         if (std.mem.eql(u8, definition.label, normalised)) return definition;
@@ -97,25 +101,48 @@ pub fn find(definitions: []const Definition, label: []const u8) ?*const Definiti
 }
 
 /// A label as CommonMark matches it: spaces, tabs and line breaks at its ends dropped and each
-/// run of them inside one space, and letters case-folded (ASCII ones, for now).
-fn labelNormalize(label: []const u8, buffer: *[label_size_max]u8) []const u8 {
-    std.debug.assert(label.len <= buffer.len);
-    var len: u32 = 0;
+/// run of them inside one space, and Unicode case-folded. A byte that starts no valid UTF-8
+/// character stays as it is.
+fn labelNormalize(label: []const u8, buffer: *[label_normal_size_max]u8) []const u8 {
+    std.debug.assert(label.len <= label_size_max);
+    var normal = std.Io.Writer.fixed(buffer);
     var space_pending = false;
-    for (label) |byte| {
+    var index: u32 = 0;
+    while (index < label.len) {
+        const byte = label[index];
         if (std.mem.indexOfScalar(u8, " \t\n", byte) != null) {
-            space_pending = len > 0;
+            space_pending = normal.end > 0;
+            index += 1;
             continue;
         }
         if (space_pending) {
-            buffer[len] = ' ';
-            len += 1;
+            normal.writeByte(' ') catch unreachable;
             space_pending = false;
         }
-        buffer[len] = std.ascii.toLower(byte);
-        len += 1;
+        const char = labelChar(label[index..]);
+        // A folding is at most `growth_max` times its character's length, so all fits.
+        normal.writeAll(case_fold.fold(char.code) orelse label[index..][0..char.len]) catch
+            unreachable;
+        index += char.len;
     }
-    return buffer[0..len];
+    return normal.buffered();
+}
+
+/// A character in a label and its length in bytes.
+const LabelChar = struct {
+    code: u21,
+    len: u3,
+};
+
+/// The character at the start of `text`; a byte that starts no valid UTF-8 character is one
+/// whose code point, U+FFFD, no folding maps.
+fn labelChar(text: []const u8) LabelChar {
+    std.debug.assert(text.len > 0);
+    const invalid: LabelChar = .{ .code = std.unicode.replacement_character, .len = 1 };
+    const len = std.unicode.utf8ByteSequenceLength(text[0]) catch return invalid;
+    if (len > text.len) return invalid;
+    const code = std.unicode.utf8Decode(text[0..len]) catch return invalid;
+    return .{ .code = code, .len = len };
 }
 
 test "find matches a label as CommonMark does, the first definition winning" {
@@ -130,4 +157,15 @@ test "find matches a label as CommonMark does, the first definition winning" {
     try std.testing.expectEqualStrings("title", foo.title.?);
     try std.testing.expectEqualStrings("/three", find(definitions, "baz").?.url);
     try std.testing.expectEqual(null, find(definitions, "foobar"));
+}
+
+test "find matches labels by Unicode case folding" {
+    var blocks: Blocks = undefined;
+    blocks.read("[\u{0391}\u{0393}\u{03A9}]: /greek\n[\u{1E9E}]: /sharp\n");
+    var references: References = undefined;
+    references.read(&blocks);
+    const definitions = references.list();
+    const greek = find(definitions, "\u{03B1}\u{03B3}\u{03C9}").?;
+    try std.testing.expectEqualStrings("/greek", greek.url);
+    try std.testing.expectEqualStrings("/sharp", find(definitions, "SS").?.url);
 }

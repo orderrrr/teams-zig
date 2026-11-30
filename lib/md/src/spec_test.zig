@@ -18,8 +18,6 @@ const Example = struct {
 
 /// Why a listed example doesn't match: the plan's chunk that will make it match.
 const Reason = enum {
-    /// Labels that match only by Unicode case folding.
-    a6_case_folding,
     b6_raw_html,
     /// A known limit: a space or punctuation past ASCII counts as a letter when marks pair.
     limit_unicode_flanking,
@@ -58,9 +56,6 @@ const listed = [_]Listed{
     } },
     .{ .reason = .limit_empty_text, .examples = &.{
         484, 487, 581,
-    } },
-    .{ .reason = .a6_case_folding, .examples = &.{
-        206, 540,
     } },
 };
 
