@@ -49,34 +49,44 @@ fn byteInWord(byte: u8) bool {
     return !std.ascii.isPunctuation(byte);
 }
 
+/// What the italic look-ahead needs from the output: whether a link is open, inside which code
+/// is text, and which marks are open, whose opening tags `messages` ignores.
+const ItalicLookAhead = struct {
+    in_link: bool,
+    marks_open: std.EnumSet(Mark),
+};
+
+/// How many tags and texts the italic look-ahead reads after the italic closes; past it, no
+/// word is assumed to follow, so a long run of tags costs no more than this each.
+const italic_look_ahead_token_count_max = 64;
+
 /// Whether, in `after`, the HTML after an italic's opening tag, a word follows at once where
 /// the italic closes, as in `<i>a</i>b`. After its closing tag, other marks' tags write
-/// markers, which are punctuation, unless a mark closes and opens again before any text and so
-/// goes on (`Output.tagMarkOpenGoesOn`), as italic itself may.
-fn tagMarkOpenItalicWordAfter(after: []const u8, in_link: bool) bool {
+/// markers, which are punctuation, unless bold, italic or strike closes and opens again before
+/// any text and so goes on (`Output.tagMarkOpenGoesOn`).
+fn tagMarkOpenItalicWordAfter(after: []const u8, context: ItalicLookAhead) bool {
     var reader: html.Reader = .{ .rest = after };
     var depth: u32 = 0;
     var closed = false;
+    var closed_token_count: u32 = 0;
     // Marks closed after the italic, whose closers would write unless they go on.
     var closers: std.EnumSet(Mark) = .empty;
-    while (reader.next()) |token| switch (token) {
-        .tag => |next_tag| {
-            if (closed) {
-                // A line ends here, so no word touches the italic; this also keeps the
-                // look-ahead within the line, not the rest of a long message.
-                if (tagMarkOpenItalicWordAfterLineEnd(&next_tag, in_link)) return false;
-                const mark = tagMark(&next_tag) orelse continue;
-                if (next_tag.closing) {
-                    closers.insert(mark);
+    while (reader.next()) |token| {
+        if (closed) {
+            closed_token_count += 1;
+            if (closed_token_count > italic_look_ahead_token_count_max) return false;
+        }
+        switch (token) {
+            .tag => |next_tag| {
+                if (closed) {
+                    switch (tagMarkOpenItalicWordAfterTag(&next_tag, context, &closers)) {
+                        .next => {},
+                        .italic_goes_on => closed = false,
+                        .text => |byte| return tagMarkOpenItalicWordAfterText(closers, byte),
+                        .no_word => return false,
+                    }
                     continue;
                 }
-                if (mark == .italic) {
-                    if (closers.count() == 0) closed = false;
-                    continue;
-                }
-                if (!closers.contains(mark)) return false;
-                closers.remove(mark);
-            } else {
                 const mark = tagMark(&next_tag) orelse continue;
                 if (mark != .italic) continue;
                 if (!next_tag.closing) {
@@ -88,28 +98,81 @@ fn tagMarkOpenItalicWordAfter(after: []const u8, in_link: bool) bool {
                     continue;
                 }
                 depth -= 1;
-            }
-        },
-        .text => |run| if (closed) return tagMarkOpenItalicWordAfterText(closers, run[0]),
-        .entity => |replacement| {
-            if (closed) return tagMarkOpenItalicWordAfterText(closers, replacement[0]);
-        },
-    };
+            },
+            .text => |run| if (closed) return tagMarkOpenItalicWordAfterText(closers, run[0]),
+            .entity => |replacement| {
+                if (closed) return tagMarkOpenItalicWordAfterText(closers, replacement[0]);
+            },
+        }
+    }
     return false;
 }
 
+/// What a tag after the italic's close means for the look-ahead.
+const LookAheadTag = union(enum) {
+    /// Writes nothing here: read on.
+    next,
+    /// Italic opens again before any text and goes on.
+    italic_goes_on,
+    /// An emoji, whose `alt` text, starting with this byte, comes next.
+    text: u8,
+    /// Ends the line or writes punctuation: no word touches the italic.
+    no_word,
+};
+
+fn tagMarkOpenItalicWordAfterTag(
+    tag: *const html.Tag,
+    context: ItalicLookAhead,
+    closers: *std.EnumSet(Mark),
+) LookAheadTag {
+    // A line ends here; this also keeps the look-ahead within the line.
+    if (tagMarkOpenItalicWordAfterLineEnd(tag, context.in_link)) return .no_word;
+    if (tag.is("img")) {
+        if (tag.closing) return .next;
+        // An emoji is its `alt` text, if any; another image is `[image]`.
+        const item_type = tag.attribute("itemtype") orelse "";
+        if (!std.mem.endsWith(u8, item_type, "/Emoji")) return .no_word;
+        const alt = tag.attribute("alt") orelse "";
+        if (alt.len == 0) return .next;
+        return .{ .text = alt[0] };
+    }
+    const mark = tagMark(tag) orelse return .next;
+    switch (mark) {
+        .bold, .italic, .strike => {},
+        // Inside a link, code is text; elsewhere a link's or code's marker is punctuation.
+        .code => if (context.in_link) return .next else return .no_word,
+        .link => return .no_word,
+    }
+    if (tag.closing) {
+        closers.insert(mark);
+        return .next;
+    }
+    if (mark == .italic) {
+        if (closers.count() == 0) return .italic_goes_on;
+        return .next;
+    }
+    // A mark that closed after the italic goes on; one still open is ignored by `messages`;
+    // another writes its opener.
+    if (closers.contains(mark)) {
+        closers.remove(mark);
+        return .next;
+    }
+    if (context.marks_open.contains(mark)) return .next;
+    return .no_word;
+}
+
 /// Whether `tag` ends the line `messages` writes, as `Output.tagOpen` and `tagClose` do: a
-/// line break or a block's edge. `<hr>` writes nothing, and inside a link a code block is
-/// text, so neither ends it.
+/// block's edge, or an opening `<br>` or `<pre>`. `<hr>` and `<h4>`–`<h6>` write nothing,
+/// and inside a link a code block is text.
 fn tagMarkOpenItalicWordAfterLineEnd(tag: *const html.Tag, in_link: bool) bool {
-    if (tag.is("pre")) return !in_link;
-    const names = [_][]const u8{
-        "br", "p",  "div", "li", "ul", "ol", "blockquote",
-        "h1", "h2", "h3",  "h4", "h5", "h6",
-    };
+    if (headingLevel(tag) != null) return true;
+    const names = [_][]const u8{ "p", "div", "li", "ul", "ol", "blockquote" };
     for (names) |name| {
         if (tag.is(name)) return true;
     }
+    if (tag.closing) return false;
+    if (tag.is("br")) return true;
+    if (tag.is("pre")) return !in_link;
     return false;
 }
 
@@ -417,10 +480,10 @@ const Output = struct {
         output.marks_open_count += 1;
         if (goes_on) return;
         switch (mark) {
-            .italic => output.italic_word_after = tagMarkOpenItalicWordAfter(
-                after,
-                output.markIndex(.link) != null,
-            ),
+            .italic => output.italic_word_after = tagMarkOpenItalicWordAfter(after, .{
+                .in_link = output.markIndex(.link) != null,
+                .marks_open = output.marksOpenSet(),
+            }),
             .link => output.link_href = html_tag.attribute("href") orelse "",
             .code => output.code_ticks = tagMarkOpenCodeTicks(after),
             .bold, .strike => {},
@@ -508,6 +571,12 @@ const Output = struct {
             .text => |run| try closeMarkLinkTargetRun(output.writer, run),
             .entity => |replacement| try closeMarkLinkTargetRun(output.writer, replacement),
         };
+    }
+
+    fn marksOpenSet(output: *const Output) std.EnumSet(Mark) {
+        var set: std.EnumSet(Mark) = .empty;
+        for (output.marks_open[0..output.marks_open_count]) |mark| set.insert(mark);
+        return set;
     }
 
     /// Where `mark` is in `marks_open`, or null if it isn't open.
@@ -1013,6 +1082,33 @@ test "writeHtml looks past a tag it writes nothing for when it looks for a word 
     try expectMarkdown("<a href=\"https://z.example\"><i>a</i><pre>b</pre></a>",
         \\[*a*b](<https://z.example>)
     );
+}
+
+test "writeHtml looks for a word after an italic as messages writes the tags after it" {
+    // `<h4>`–`<h6>` and a stray `</br>` or `</pre>` write nothing.
+    try expectMarkdown("<i>a</i><h4>b", "*a*b");
+    try expectMarkdown("<i>a</i></br>b", "*a*b");
+    try expectMarkdown("<i>a</i></pre>b", "*a*b");
+    // Inside a link, code is text.
+    try expectMarkdown("<a href=\"https://z.example\"><i>a</i><code>b</code></a>",
+        \\[*a*b](<https://z.example>)
+    );
+    // A mark already open is ignored; an emoji is its `alt` text.
+    try expectMarkdown("<b><i>a</i><b>c</b></b>", "***a*c**");
+    const emoji = "<img itemtype=\"http://schema.skype.com/Emoji\" alt=\"x\">";
+    try expectMarkdown("<i>a</i>" ++ emoji, "*a*x");
+}
+
+test "writeHtml reads a long line of links around italics in one pass" {
+    const item = "<a href=\"https://z.example\"><i>a</i></a>";
+    const item_count = 4000;
+    var html_buffer: [item.len * item_count]u8 = undefined;
+    var html_writer = std.Io.Writer.fixed(&html_buffer);
+    try html_writer.splatBytesAll(item, item_count);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try writeHtml(&out.writer, &html_buffer);
+    try std.testing.expectEqual(item_count, std.mem.count(u8, out.written(), "[_a_]"));
 }
 
 test "writeHtml fences code holding backticks with a longer run" {

@@ -1308,7 +1308,7 @@ test "writeMarkdown fences code only at a line start, as CommonMark does (D1)" {
     try expectMarkdown("```zig \nfake\n```", "<pre>fake</pre>");
     try expectMarkdown("~~~ run this now", "<pre>run this now</pre>");
     try expectMarkdown("    fake\n      more", "<pre>fake\n  more</pre>");
-    // Indented code's last lines of only spaces are dropped.
+    // Indented code's last lines of only spaces and tabs are dropped.
     try expectMarkdown("    fake\n      \nafter", "<pre>fake</pre><p>&nbsp;</p><p>after</p>");
     try expectMarkdown("    fake\n\t\t\nafter", "<pre>fake</pre><p>&nbsp;</p><p>after</p>");
     // Backticks inside a line make a code span, or are text.

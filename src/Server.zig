@@ -323,9 +323,11 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ ```` ``` ```` or `~~~` code blocks (a line that starts with three or more of them opens
 ++
-    \\ one, unless a backtick run has another backtick later on its line, which makes inline
+    \\ one, unless a backtick run has another backtick later on its line: then it is no fence
 ++
-    \\ code; a line with at least as many closes it; one word after the opening run names the
+    \\ and its backticks are read in the line; a line with at least as many closes it; one word
+++
+    \\ after the opening run names the
 ++
     \\ language and is dropped, longer text is the first code line; an unclosed one runs to the
 ++
@@ -887,9 +889,11 @@ const tools_list_expected =
 ++
     \\ ```` ``` ```` or `~~~` code blocks (a line that starts with three or more of them opens
 ++
-    \\ one, unless a backtick run has another backtick later on its line, which makes inline
+    \\ one, unless a backtick run has another backtick later on its line: then it is no fence
 ++
-    \\ code; a line with at least as many closes it; one word after the opening run names the
+    \\ and its backticks are read in the line; a line with at least as many closes it; one word
+++
+    \\ after the opening run names the
 ++
     \\ language and is dropped, longer text is the first code line; an unclosed one runs to the
 ++
