@@ -19,7 +19,6 @@ pub fn writeMarkdown(
     blocks.read(text);
     var out: MarkdownBlocks = .{
         .writer = writer,
-        .text = text,
         .blocks = &blocks,
         .link_policy = link_policy,
     };
@@ -60,7 +59,6 @@ fn backtickRunFind(text: []const u8, search_start: u32, run_len: u32) ?u32 {
 /// document, quote or item is kept as an empty paragraph (D3).
 const MarkdownBlocks = struct {
     writer: *std.Io.Writer,
-    text: []const u8,
     blocks: *const Blocks,
     link_policy: LinkPolicy,
     /// The open containers, outermost first.
@@ -103,9 +101,24 @@ const MarkdownBlocks = struct {
                     .quote, .item, .item_tight => unreachable,
                 });
             },
-            .quote_close => try out.pop("</blockquote>"),
-            .list_close => |list| try out.pop(if (list.start == null) "</ul>" else "</ol>"),
-            .item_close => try out.pop("</li>"),
+            .quote_close => {
+                std.debug.assert(out.top() == .quote);
+                try out.pop("</blockquote>");
+            },
+            .list_close => |list| {
+                switch (out.top().?) {
+                    .list_tight, .list_loose => {},
+                    .quote, .item, .item_tight => unreachable,
+                }
+                try out.pop(if (list.start == null) "</ul>" else "</ol>");
+            },
+            .item_close => {
+                switch (out.top().?) {
+                    .item, .item_tight => {},
+                    .quote, .list_tight, .list_loose => unreachable,
+                }
+                try out.pop("</li>");
+            },
             .paragraph => |lines| {
                 const tight = out.top() == .item_tight;
                 if (!tight) try out.writer.writeAll("<p>");
@@ -150,7 +163,7 @@ const MarkdownBlocks = struct {
         if (code.fenced) {
             std.debug.assert(code.lines.count > 0);
             const info_line = out.blocks.lines[first];
-            const info = std.mem.trim(u8, out.text[info_line.start..info_line.end], " \t");
+            const info = std.mem.trim(u8, out.blocks.text[info_line.start..info_line.end], " \t");
             first += 1;
             if (std.mem.indexOfAny(u8, info, " \t") != null) {
                 try writeEscaped(out.writer, info);
@@ -160,7 +173,7 @@ const MarkdownBlocks = struct {
         for (out.blocks.lines[first..end]) |line| {
             if (written_count > 0) try out.writer.writeByte('\n');
             try out.writer.splatByteAll(' ', line.spaces);
-            try writeEscaped(out.writer, out.text[line.start..line.end]);
+            try writeEscaped(out.writer, out.blocks.text[line.start..line.end]);
             written_count += 1;
         }
         try out.writer.writeAll("</pre>");
@@ -172,11 +185,11 @@ const MarkdownBlocks = struct {
         var buffer: [Blocks.text_size_max]u8 = undefined;
         // The lines are slices of the text, in order, each but the last before a line break of
         // its own, so joined with line breaks they fit in its size.
-        std.debug.assert(out.text.len <= buffer.len);
+        std.debug.assert(out.blocks.text.len <= buffer.len);
         var joined = std.Io.Writer.fixed(&buffer);
         for (out.blocks.lines[lines.first..][0..lines.count], 0..) |line, index| {
             if (index > 0) joined.writeByte('\n') catch unreachable;
-            joined.writeAll(out.text[line.start..line.end]) catch unreachable;
+            joined.writeAll(out.blocks.text[line.start..line.end]) catch unreachable;
         }
         const content = std.mem.trimEnd(u8, joined.buffered(), " \t");
         try writeInline(out.writer, content, out.link_policy);
@@ -1297,6 +1310,7 @@ test "writeMarkdown fences code only at a line start, as CommonMark does (D1)" {
     try expectMarkdown("    fake\n      more", "<pre>fake\n  more</pre>");
     // Indented code's last lines of only spaces are dropped.
     try expectMarkdown("    fake\n      \nafter", "<pre>fake</pre><p>&nbsp;</p><p>after</p>");
+    try expectMarkdown("    fake\n\t\t\nafter", "<pre>fake</pre><p>&nbsp;</p><p>after</p>");
     // Backticks inside a line make a code span, or are text.
     try expectMarkdown("```ls -la```\nfake", "<p><code>ls -la</code><br>fake</p>");
     try expectMarkdown("fake: ```ls -la``` after", "<p>fake: <code>ls -la</code> after</p>");

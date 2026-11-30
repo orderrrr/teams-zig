@@ -53,7 +53,7 @@ fn byteInWord(byte: u8) bool {
 /// the italic closes, as in `<i>a</i>b`. After its closing tag, other marks' tags write
 /// markers, which are punctuation, unless a mark closes and opens again before any text and so
 /// goes on (`Output.tagMarkOpenGoesOn`), as italic itself may.
-fn tagMarkOpenItalicWordAfter(after: []const u8) bool {
+fn tagMarkOpenItalicWordAfter(after: []const u8, in_link: bool) bool {
     var reader: html.Reader = .{ .rest = after };
     var depth: u32 = 0;
     var closed = false;
@@ -64,7 +64,7 @@ fn tagMarkOpenItalicWordAfter(after: []const u8) bool {
             if (closed) {
                 // A line ends here, so no word touches the italic; this also keeps the
                 // look-ahead within the line, not the rest of a long message.
-                if (tagEndsLine(&next_tag)) return false;
+                if (tagMarkOpenItalicWordAfterLineEnd(&next_tag, in_link)) return false;
                 const mark = tagMark(&next_tag) orelse continue;
                 if (next_tag.closing) {
                     closers.insert(mark);
@@ -98,10 +98,13 @@ fn tagMarkOpenItalicWordAfter(after: []const u8) bool {
     return false;
 }
 
-/// Whether `tag` ends the line `messages` writes: a line break or a block's edge.
-fn tagEndsLine(tag: *const html.Tag) bool {
+/// Whether `tag` ends the line `messages` writes, as `Output.tagOpen` and `tagClose` do: a
+/// line break or a block's edge. `<hr>` writes nothing, and inside a link a code block is
+/// text, so neither ends it.
+fn tagMarkOpenItalicWordAfterLineEnd(tag: *const html.Tag, in_link: bool) bool {
+    if (tag.is("pre")) return !in_link;
     const names = [_][]const u8{
-        "br", "p",  "div", "li", "ul", "ol", "pre", "blockquote", "hr",
+        "br", "p",  "div", "li", "ul", "ol", "blockquote",
         "h1", "h2", "h3",  "h4", "h5", "h6",
     };
     for (names) |name| {
@@ -414,7 +417,10 @@ const Output = struct {
         output.marks_open_count += 1;
         if (goes_on) return;
         switch (mark) {
-            .italic => output.italic_word_after = tagMarkOpenItalicWordAfter(after),
+            .italic => output.italic_word_after = tagMarkOpenItalicWordAfter(
+                after,
+                output.markIndex(.link) != null,
+            ),
             .link => output.link_href = html_tag.attribute("href") orelse "",
             .code => output.code_ticks = tagMarkOpenCodeTicks(after),
             .bold, .strike => {},
@@ -999,6 +1005,14 @@ test "writeHtml looks for a word after an italic only on its own line" {
     defer out.deinit();
     try writeHtml(&out.writer, &html_buffer);
     try std.testing.expectEqual(item_count, std.mem.count(u8, out.written(), "_a_"));
+}
+
+test "writeHtml looks past a tag it writes nothing for when it looks for a word after an italic" {
+    // `<hr>` writes nothing, and a code block inside a link is text: neither ends the line.
+    try expectMarkdown("<i>a</i><hr>b", "*a*b");
+    try expectMarkdown("<a href=\"https://z.example\"><i>a</i><pre>b</pre></a>",
+        \\[*a*b](<https://z.example>)
+    );
 }
 
 test "writeHtml fences code holding backticks with a longer run" {

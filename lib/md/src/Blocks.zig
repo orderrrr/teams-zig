@@ -25,7 +25,7 @@ pub const frame_count_max = depth_max + 2;
 const code_indent_columns = 4;
 
 /// The text being read, for the blocks' lines to point into.
-text: []const u8 = "",
+text: []const u8,
 blocks: [block_count_max]Block = undefined,
 block_count: u32 = 0,
 lines: [line_count_max]Line = undefined,
@@ -163,12 +163,12 @@ const Scan = struct {
     offset: u32,
     column: u32 = 0,
     tab_partly_taken: bool = false,
-    next_nonspace: u32 = 0,
-    next_nonspace_column: u32 = 0,
+    next_nonspace: u32,
+    next_nonspace_column: u32,
 
     fn byteAt(scan: *const Scan, index: u32) ?u8 {
-        if (index >= scan.end) return null;
-        return scan.text[index];
+        if (index < scan.end) return scan.text[index];
+        return null;
     }
 
     fn rest(scan: *const Scan) []const u8 {
@@ -282,6 +282,29 @@ comptime {
     std.debug.assert(@sizeOf(Line) == 12);
 }
 
+const LineContent = struct {
+    blank: bool,
+    started: bool,
+    kind: FrameKind,
+};
+
+const LineState = struct {
+    all_matched: bool,
+    started: bool,
+    blank: bool,
+    tip: FrameKind,
+};
+
+const HeadingAtxStart = struct {
+    container: u32,
+    level: u8,
+};
+
+const FenceStart = struct {
+    container: u32,
+    fence_len: u32,
+};
+
 const Blocks = @This();
 
 /// Reads `text` into blocks.
@@ -309,6 +332,8 @@ pub fn read(blocks: *Blocks, text: []const u8) void {
             .end = line_end,
             .line_number = line_number,
             .offset = start,
+            .next_nonspace = start,
+            .next_nonspace_column = 0,
         });
         start = end + 1;
     }
@@ -325,8 +350,6 @@ fn readLine(blocks: *Blocks, scan_start: Scan) void {
     var scan = scan_start;
     std.debug.assert(scan.offset == scan.start);
     if (blocks.full) return blocks.addLineRaw(&scan);
-    // A line with a container's marker, as `>` alone, is content though nothing follows it.
-    const line_blank = std.mem.indexOfNone(u8, scan.text[scan.start..scan.end], " \t") == null;
 
     // Continue the open blocks the line can: `frames[0..matched_count]` are continued.
     var matched_count: u32 = 1;
@@ -386,23 +409,12 @@ fn readLine(blocks: *Blocks, scan_start: Scan) void {
             }
         },
     }
+    // A line with a container's marker, as `>` alone, is content though nothing follows it.
+    const line_blank = std.mem.indexOfNone(u8, scan.text[scan.start..scan.end], " \t") == null;
     if (readLineContent(.{ .blank = line_blank, .started = started, .kind = kind })) {
         blocks.markContent(scan.line_number);
     }
 }
-
-const LineContent = struct {
-    blank: bool,
-    started: bool,
-    kind: FrameKind,
-};
-
-const LineState = struct {
-    all_matched: bool,
-    started: bool,
-    blank: bool,
-    tip: FrameKind,
-};
 
 /// Whether the line is a lazy continuation: the open paragraph goes on though not all its
 /// containers did, and no block started.
@@ -519,7 +531,7 @@ fn readLineStart(blocks: *Blocks, scan: *Scan, container: u32, all_matched: bool
 
 /// The level of an ATX heading's `#` run: 1 to 6 `#`, then a space, a tab or the line's end.
 fn readLineStartHeadingAtxLevel(rest: []const u8) ?u8 {
-    const run_len = std.mem.indexOfNone(u8, rest, "#") orelse rest.len;
+    const run_len: u32 = @intCast(std.mem.indexOfNone(u8, rest, "#") orelse rest.len);
     if (run_len == 0) return null;
     if (run_len > 6) return null;
     if (run_len < rest.len) {
@@ -551,7 +563,7 @@ fn readLineStartHeadingSetextLevel(rest: []const u8) ?u8 {
         '-' => 2,
         else => return null,
     };
-    const run_len = std.mem.indexOfNone(u8, rest, &.{byte}) orelse rest.len;
+    const run_len: u32 = @intCast(std.mem.indexOfNone(u8, rest, &.{byte}) orelse rest.len);
     if (std.mem.indexOfNone(u8, rest[run_len..], " \t") != null) return null;
     return level;
 }
@@ -582,17 +594,15 @@ fn startQuote(blocks: *Blocks, scan: *Scan, container: u32) Started {
     return .container;
 }
 
-const HeadingAtxStart = struct {
-    container: u32,
-    level: u8,
-};
-
 fn startHeadingAtx(blocks: *Blocks, scan: *Scan, start: HeadingAtxStart) Started {
     if (!blocks.room(start.container, .leaf)) return .none;
     scan.advanceNextNonspace();
     scan.advanceBytes(start.level);
     blocks.closeTo(start.container);
     const content = startHeadingAtxContent(scan.text, .{ .start = scan.offset, .end = scan.end });
+    std.debug.assert(scan.offset <= content.start);
+    std.debug.assert(content.start <= content.end);
+    std.debug.assert(content.end <= scan.end);
     std.debug.assert(blocks.line_count < line_count_max);
     blocks.lines[blocks.line_count] = .{ .start = content.start, .end = content.end, .spaces = 0 };
     blocks.line_count += 1;
@@ -628,11 +638,6 @@ fn startHeadingAtxContent(text: []const u8, span: Span) Span {
     }
     return .{ .start = content_start, .end = content_end };
 }
-
-const FenceStart = struct {
-    container: u32,
-    fence_len: u32,
-};
 
 fn startFence(blocks: *Blocks, scan: *Scan, start: FenceStart) Started {
     if (!blocks.room(start.container, .leaf)) return .none;
@@ -858,12 +863,12 @@ fn close(blocks: *Blocks) void {
     blocks.block_count += 1;
 }
 
-/// Drops an indented code block's last lines that hold only spaces.
+/// Drops an indented code block's last lines that hold only spaces and tabs.
 fn closeCodeIndented(blocks: *Blocks, block_index: u32) void {
     const code = &blocks.blocks[block_index].kind.code;
     while (code.lines.count > 0) : (code.lines.count -= 1) {
         const line = blocks.lines[code.lines.first + code.lines.count - 1];
-        if (std.mem.indexOfNone(u8, blocks.text[line.start..line.end], " ") != null) {
+        if (std.mem.indexOfNone(u8, blocks.text[line.start..line.end], " \t") != null) {
             break;
         }
     }
@@ -884,8 +889,9 @@ fn addLine(blocks: *Blocks, scan: *Scan) void {
         start += 1;
     }
     std.debug.assert(blocks.line_count < line_count_max);
+    std.debug.assert(start <= scan.end);
     blocks.lines[blocks.line_count] = .{
-        .start = @min(start, scan.end),
+        .start = start,
         .end = scan.end,
         .spaces = spaces,
     };

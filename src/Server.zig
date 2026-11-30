@@ -323,11 +323,13 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ ```` ``` ```` or `~~~` code blocks (a line that starts with three or more of them opens
 ++
-    \\ one and a line with at least as many closes it; one word after the opening run names the
+    \\ one, unless a backtick run has another backtick later on its line, which makes inline
+++
+    \\ code; a line with at least as many closes it; one word after the opening run names the
 ++
     \\ language and is dropped, longer text is the first code line; an unclosed one runs to the
 ++
-    \\ end), lines indented four spaces as code,
+    \\ end), lines indented four spaces as code (after a blank line if they follow text),
 ++
     \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
 ++
@@ -341,7 +343,9 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ it), and `> ` or `>` quotes. A `\\` before punctuation shows that character as typed.
 ++
-    \\ A new line is a line break; a blank line is kept, and several count as one.
+    \\ A new line is a line break; a blank line is kept, and several count as one; between
+++
+    \\ list items a blank line spaces the items out instead.
 ++
     \\ The tool formats nothing else; it shows as typed.
 ++
@@ -883,11 +887,13 @@ const tools_list_expected =
 ++
     \\ ```` ``` ```` or `~~~` code blocks (a line that starts with three or more of them opens
 ++
-    \\ one and a line with at least as many closes it; one word after the opening run names the
+    \\ one, unless a backtick run has another backtick later on its line, which makes inline
+++
+    \\ code; a line with at least as many closes it; one word after the opening run names the
 ++
     \\ language and is dropped, longer text is the first code line; an unclosed one runs to the
 ++
-    \\ end), lines indented four spaces as code,
+    \\ end), lines indented four spaces as code (after a blank line if they follow text),
 ++
     \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
 ++
@@ -901,7 +907,9 @@ const tools_list_expected =
 ++
     \\ it), and `> ` or `>` quotes. A `\\` before punctuation shows that character as typed.
 ++
-    \\ A new line is a line break; a blank line is kept, and several count as one.
+    \\ A new line is a line break; a blank line is kept, and several count as one; between
+++
+    \\ list items a blank line spaces the items out instead.
 ++
     \\ The tool formats nothing else; it shows as typed.
 ++
