@@ -319,17 +319,19 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ Write `text` in Markdown; Teams shows it formatted.
 ++
-    \\ Supported: `**bold**`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
+    \\ Supported: `**bold**` or `__bold__`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ ```` ``` ```` code blocks (a word after the opening fence is dropped as the language),
+    \\ ```` ``` ```` code blocks (one word after the opening fence is dropped as the language),
 ++
-    \\ `[text](https://…)` or `http` links (a link title is dropped), `#` to `###` headings,
+    \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
 ++
-    \\ `- `, `* ` or `+ ` lists, `1. ` or `1) ` numbered lists, and `> ` or `>` quotes.
+    \\ `![alt](url)` as `!` and a link, `# ` to `### ` headings (the space is needed),
 ++
-    \\ A `\\` before punctuation shows that character as typed.
+    \\ `- `, `* ` or `+ ` lists, `1. ` or `1) ` numbered lists (Teams numbers them from 1),
 ++
-    \\ A new line is a line break, and a blank line is kept.
+    \\ and `> ` or `>` quotes. A `\\` before punctuation shows that character as typed.
+++
+    \\ A new line is a line break; a blank line is kept, and several count as one.
 ++
     \\ The tool formats nothing else; it shows as typed.
 ++
@@ -867,17 +869,19 @@ const tools_list_expected =
 ++
     \\ Write `text` in Markdown; Teams shows it formatted.
 ++
-    \\ Supported: `**bold**`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
+    \\ Supported: `**bold**` or `__bold__`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ ```` ``` ```` code blocks (a word after the opening fence is dropped as the language),
+    \\ ```` ``` ```` code blocks (one word after the opening fence is dropped as the language),
 ++
-    \\ `[text](https://…)` or `http` links (a link title is dropped), `#` to `###` headings,
+    \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
 ++
-    \\ `- `, `* ` or `+ ` lists, `1. ` or `1) ` numbered lists, and `> ` or `>` quotes.
+    \\ `![alt](url)` as `!` and a link, `# ` to `### ` headings (the space is needed),
 ++
-    \\ A `\\` before punctuation shows that character as typed.
+    \\ `- `, `* ` or `+ ` lists, `1. ` or `1) ` numbered lists (Teams numbers them from 1),
 ++
-    \\ A new line is a line break, and a blank line is kept.
+    \\ and `> ` or `>` quotes. A `\\` before punctuation shows that character as typed.
+++
+    \\ A new line is a line break; a blank line is kept, and several count as one.
 ++
     \\ The tool formats nothing else; it shows as typed.
 ++
