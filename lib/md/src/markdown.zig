@@ -52,6 +52,25 @@ fn tagMark(tag: *const html.Tag) ?Mark {
     return null;
 }
 
+/// Whether `after`, the HTML after a tag that closes `mark`, opens the same mark at once, as
+/// in `<b>a</b><b>b</b>`. Then the mark stays open, and the two read back as one: `**a****b**`
+/// would read back through `send` as one bold `a****b`. Code spans side by side already read
+/// back as two, and two links have two targets.
+fn tagMarkReopens(mark: Mark, after: []const u8) bool {
+    switch (mark) {
+        .bold, .italic, .strike => {},
+        .code, .link => return false,
+    }
+    var reader: html.Reader = .{ .rest = after };
+    const token = reader.next() orelse return false;
+    const next_tag = switch (token) {
+        .tag => |next_tag| next_tag,
+        .text, .entity => return false,
+    };
+    if (next_tag.closing) return false;
+    return tagMark(&next_tag) == mark;
+}
+
 const mark_tags = [_]struct { []const u8, Mark }{
     .{ "b", .bold },
     .{ "strong", .bold },
@@ -226,7 +245,10 @@ const Output = struct {
             return;
         }
         if (tagMark(html_tag)) |mark| {
-            if (html_tag.closing) return output.closeMark(mark);
+            if (html_tag.closing) {
+                if (tagMarkReopens(mark, after)) return;
+                return output.closeMark(mark);
+            }
             // No code span may overlap a link: code open around it would hide the link's real
             // `](href)`, or close inside it with a raw backtick.
             // A second link closes the first, as in a browser, which gives the text after it to
@@ -762,6 +784,17 @@ test "writeHtml writes bold, italic, strike and code markers" {
     try expectMarkdown(emphasis, "**fake** **bold** _it_ _em_");
     const other = "<s>gone</s> <del>gone</del> <code>x = 1</code> <u>plain</u>";
     try expectMarkdown(other, "~~gone~~ ~~gone~~ `x = 1` plain");
+}
+
+test "writeHtml joins two of the same mark side by side, so they read back as one" {
+    try expectMarkdown("<b>a</b><b>b</b>", "**ab**");
+    try expectMarkdown("<i>a</i><em>b</em>", "_ab_");
+    try expectMarkdown("<s>a</s><del>b</del>", "~~ab~~");
+    try expectMarkdown("<b>a</b><strong>b</strong><b>c</b>", "**abc**");
+    // Only side by side: a space between keeps them apart.
+    try expectMarkdown("<b>a</b> <b>b</b>", "**a** **b**");
+    // Code spans side by side already read back as two.
+    try expectMarkdown("<code>a</code><code>b</code>", "`a``b`");
 }
 
 test "writeHtml fences code holding backticks with a longer run" {

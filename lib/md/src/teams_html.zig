@@ -2,9 +2,7 @@
 //! same forms. Every typed character is HTML-escaped, so nothing typed becomes markup.
 
 const std = @import("std");
-const Emphasis = @import("emphasis.zig").Emphasis;
-const emphasis_none = @import("emphasis.zig").none;
-const emphasis_run_count_max = @import("emphasis.zig").run_count_max;
+const Emphasis = @import("Emphasis.zig");
 
 /// Writes `text`, Markdown you typed, as a message's HTML. Lines are paragraphs (lines next to
 /// each other share one, split by `<br>`), and a blank line between them stays. Lines starting
@@ -303,7 +301,7 @@ const inline_special = "\\`[*_~";
 
 /// Writes one line of Markdown as inline HTML: `**bold**` or `__bold__`, `_italic_` or `*italic*`,
 /// `~~strike~~`, `` `code` ``, `[text](https://…)`, and `\` before punctuation for a literal.
-/// Markers pair as CommonMark pairs them (`emphasis.zig`); a marker with no partner is text.
+/// Markers pair as CommonMark pairs them (`Emphasis.zig`); a marker with no partner is text.
 fn writeInline(writer: *std.Io.Writer, line: []const u8) std.Io.Writer.Error!void {
     std.debug.assert(std.mem.indexOfScalar(u8, line, '\n') == null);
     std.debug.assert(line.len <= std.math.maxInt(u32));
@@ -326,13 +324,16 @@ fn emphasisFind(emphasis: *Emphasis, line: []const u8, links: []const Link) void
     var chain: Emphasis.Chain = .{};
     var index: u32 = 0;
     for (links) |link| {
-        emphasisFindRuns(emphasis, &chain, line, index, link.open);
+        // Runs are added in the order they start.
+        std.debug.assert(link.open >= index);
+        emphasisFindRuns(emphasis, &chain, line, .{ .start = index, .end = link.open });
         var text_chain: Emphasis.Chain = .{};
-        emphasisFindRuns(emphasis, &text_chain, line, link.open + 1, link.close);
+        const text_span: Emphasis.Span = .{ .start = link.open + 1, .end = link.close };
+        emphasisFindRuns(emphasis, &text_chain, line, text_span);
         emphasis.process(text_chain);
         index = link.end;
     }
-    emphasisFindRuns(emphasis, &chain, line, index, @intCast(line.len));
+    emphasisFindRuns(emphasis, &chain, line, .{ .start = index, .end = @intCast(line.len) });
     emphasis.process(chain);
 }
 
@@ -342,23 +343,25 @@ fn emphasisFindRuns(
     emphasis: *Emphasis,
     chain: *Emphasis.Chain,
     line: []const u8,
-    start: u32,
-    end: u32,
+    span: Emphasis.Span,
 ) void {
-    std.debug.assert(start <= end);
-    std.debug.assert(end <= line.len);
-    const text = line[0..end];
-    var index = start;
-    while (index < end) {
+    std.debug.assert(span.start <= span.end);
+    std.debug.assert(span.end <= line.len);
+    // Escapes and code are read only up to the span's end; a run's sides are read from the
+    // whole line, as a `]` after a link's text decides what a run there can do.
+    const text = line[0..span.end];
+    var index = span.start;
+    while (index < span.end) {
         const index_before = index;
         switch (text[index]) {
             '\\' => index += escapeLen(text[index..]),
-            '`' => index = linksFindCodeEnd(text, index),
+            '`' => index = codeEnd(text, index),
             '*', '_', '~' => {
                 const run_end: u32 = @intCast(
-                    std.mem.indexOfNonePos(u8, text, index, text[index .. index + 1]) orelse end,
+                    std.mem.indexOfNonePos(u8, text, index, text[index .. index + 1]) orelse
+                        span.end,
                 );
-                emphasis.add(chain, line, index, run_end);
+                emphasis.add(chain, line, .{ .start = index, .end = run_end });
                 index = run_end;
             },
             else => index += 1,
@@ -498,22 +501,30 @@ const Inline = struct {
         const emphasis = state.emphasis;
         const at = state.offset + state.index;
         // Runs in a link's text, written apart, are passed over.
-        while (state.run_next < emphasis.runs_count) : (state.run_next += 1) {
+        while (state.run_next < emphasis.run_count) : (state.run_next += 1) {
             if (emphasis.runs[state.run_next].start >= at) break;
         }
-        if (state.run_next == emphasis.runs_count) return false;
-        const run = emphasis.runs[state.run_next];
+        if (state.run_next == emphasis.run_count) return false;
+        const run = &emphasis.runs[state.run_next];
         if (run.start != at) return false;
         state.run_next += 1;
         std.debug.assert(state.index + run.len <= state.line.len);
+        // `offset` puts this line where `emphasisFind` read it.
+        std.debug.assert(state.line[state.index] == run.byte);
 
-        var close = run.closes_first;
-        while (close != emphasis_none) : (close = emphasis.pairs[close].closes_next) {
+        var close_next = run.closes_first;
+        var close_count: u32 = 0;
+        while (close_next) |close| : (close_next = emphasis.pairs[close].closes_next) {
+            close_count += 1;
+            std.debug.assert(close_count <= emphasis.pair_count);
             try state.writer.print("</{s}>", .{emphasis.pairs[close].kind.tagName()});
         }
         try state.writer.splatByteAll(run.byte, run.len_left);
-        var open = run.opens_first;
-        while (open != emphasis_none) : (open = emphasis.pairs[open].opens_next) {
+        var open_next = run.opens_first;
+        var open_count: u32 = 0;
+        while (open_next) |open| : (open_next = emphasis.pairs[open].opens_next) {
+            open_count += 1;
+            std.debug.assert(open_count <= emphasis.pair_count);
             try state.writer.print("<{s}>", .{emphasis.pairs[open].kind.tagName()});
         }
         state.index += run.len;
@@ -600,7 +611,7 @@ const LinksFind = struct {
             const index_before = find.index;
             switch (find.line[find.index]) {
                 '\\' => find.index += escapeLen(find.line[find.index..]),
-                '`' => find.index = linksFindCodeEnd(find.line, find.index),
+                '`' => find.index = codeEnd(find.line, find.index),
                 '[' => {
                     // Past the limit, the rest of the line is text: a deeper link left unfound
                     // would let an outer `[` make a link around it.
@@ -687,7 +698,7 @@ fn linksFindAt(line: []const u8, brackets: LinkBrackets) ?Link {
 
 /// Where the code span starting at `line[start]` ends, as `Inline.nextCode` reads it: after the
 /// run that closes it, or after the opening run when none does.
-fn linksFindCodeEnd(line: []const u8, start: u32) u32 {
+fn codeEnd(line: []const u8, start: u32) u32 {
     std.debug.assert(line[start] == '`');
     const run_end: u32 = @intCast(std.mem.indexOfNonePos(u8, line, start, "`") orelse line.len);
     const run_len = run_end - start;
@@ -966,19 +977,58 @@ test "writeInline pairs markers as CommonMark does, rule of 3 included (pandoc c
     try expectInline("x **_*a*", "x **_<i>a</i>");
 }
 
+test "writeInline reads ~~ as pandoc does (pandoc checks)" {
+    try expectInline("a~~.b~~", "a<s>.b</s>");
+    try expectInline("~~ a~~", "~~ a~~");
+    try expectInline("x ~~~a~~~", "x ~<s>a</s>~");
+    try expectInline("x ~~a~~~~ b", "x <s>a</s>~~ b");
+    // The rule of 3: a run of four that could open and close doesn't pair with two.
+    try expectInline("x ~~a~~~~b", "x ~~a~~~~b");
+    // A closer with one `~` left is spent, so it blocks no later closer.
+    try expectInline("x ~~~~a~~~ b~~~", "x <s><s>a</s>~ b</s>~");
+    try expectInline("x ~~a ~~~~b~~~ c~~~", "x ~~a <s><s>b</s>~ c</s>~");
+}
+
+test "writeInline pairs a link's text apart from the rest of the line (spec 473, 474)" {
+    const anchor_open = "<a href=\"https://z.example\">";
+    try expectInline("*[bar*](https://z.example)", "*" ++ anchor_open ++ "bar*</a>");
+    try expectInline("_foo [bar_](https://z.example)", "_foo " ++ anchor_open ++ "bar_</a>");
+}
+
+test "writeInline makes pairs up to its limit, then leaves the rest of the runs as text" {
+    // 5,000 `*` each side of `a`: 2,500 bold pairs would nest; the limit stops at 2,048, and
+    // the bytes left on each side are text.
+    const side_len = 5000;
+    var line: [2 * side_len + 1]u8 = @splat('*');
+    line[side_len] = 'a';
+    const left_len = side_len - 2 * Emphasis.pair_count_max;
+    var expected: [2 * left_len + 1 + Emphasis.pair_count_max * ("<b>".len + "</b>".len)]u8 =
+        undefined;
+    var writer = std.Io.Writer.fixed(&expected);
+    try writer.splatByteAll('*', left_len);
+    try writer.splatBytesAll("<b>", Emphasis.pair_count_max);
+    try writer.writeByte('a');
+    try writer.splatBytesAll("</b>", Emphasis.pair_count_max);
+    try writer.splatByteAll('*', left_len);
+    try expectInline(&line, writer.buffered());
+}
+
 test "writeInline reads marker runs up to its limit, then the rest of the line as text" {
     const italic_count = 600;
     // Each `*a*` holds two runs, so the limit ends pairing after half as many.
-    const italic_count_paired = @divExact(emphasis_run_count_max, 2);
-    var line: [italic_count * "*a* ".len]u8 = undefined;
-    for (0..italic_count) |index| @memcpy(line[index * 4 ..][0..4], "*a* ");
-    const expected_len = italic_count_paired * "<i>a</i> ".len +
-        (italic_count - italic_count_paired) * "*a* ".len;
-    var expected: [expected_len]u8 = undefined;
-    for (0..italic_count_paired) |index| @memcpy(expected[index * 9 ..][0..9], "<i>a</i> ");
-    for (0..italic_count - italic_count_paired) |index| {
-        @memcpy(expected[italic_count_paired * 9 + index * 4 ..][0..4], "*a* ");
-    }
+    const italic_count_paired = @divExact(Emphasis.run_count_max, 2);
+    const item = "*a* ";
+    const item_html = "<i>a</i> ";
+    var line: [italic_count * item.len]u8 = undefined;
+    var line_writer = std.Io.Writer.fixed(&line);
+    try line_writer.splatBytesAll(item, italic_count);
+    var expected: [
+        italic_count_paired * item_html.len + (italic_count - italic_count_paired) *
+            item.len
+    ]u8 = undefined;
+    var expected_writer = std.Io.Writer.fixed(&expected);
+    try expected_writer.splatBytesAll(item_html, italic_count_paired);
+    try expected_writer.splatBytesAll(item, italic_count - italic_count_paired);
     try expectInline(&line, &expected);
 }
 
@@ -1201,6 +1251,17 @@ fn expectHtmlRoundTrip(html_in: []const u8) !void {
     defer html_out.deinit();
     try writeInline(&html_out.writer, shown.written());
     try std.testing.expectEqualStrings(html_in, html_out.written());
+}
+
+test "two of the same mark side by side go back through send as one" {
+    try expectHtmlRoundTrip("<b>ab</b>");
+    var shown: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer shown.deinit();
+    try markdown.writeHtml(&shown.writer, "<b>a</b><b>b</b> <i>c</i><i>d</i> <s>e</s><s>f</s>");
+    var html_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer html_out.deinit();
+    try writeInline(&html_out.writer, shown.written());
+    try std.testing.expectEqualStrings("<b>ab</b> <i>cd</i> <s>ef</s>", html_out.written());
 }
 
 test "a link messages shows goes back through send as the same link" {
