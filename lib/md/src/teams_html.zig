@@ -6,7 +6,8 @@ const std = @import("std");
 /// Writes `text`, Markdown you typed, as a message's HTML. Lines are paragraphs (lines next to
 /// each other share one, split by `<br>`), and a blank line between them stays. Lines starting
 /// `#`–`###`, `> `, `- `/`* `/`+ ` or `1. ` are headings, quotes and list items. Three or more
-/// backticks anywhere fence a code block, kept as typed, as in Teams. `\r` is dropped.
+/// backticks anywhere, with no `\` before them, fence a code block, kept as typed, as in Teams.
+/// `\r` is dropped.
 pub fn writeMarkdown(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
     var output: Output = .{ .writer = writer };
     var lines = std.mem.splitScalar(u8, text, '\n');
@@ -58,7 +59,7 @@ const Output = struct {
             if (output.block == .code) {
                 rest = try output.lineCode(rest) orelse return;
             }
-            const fence = lineFence(rest) orelse return output.lineText(rest);
+            const fence = lineFenceUnescaped(rest) orelse return output.lineText(rest);
             std.debug.assert(fence.len >= 3);
             std.debug.assert(fence.start + fence.len <= rest.len);
             const before = std.mem.trim(u8, rest[0..fence.start], " \t");
@@ -90,7 +91,7 @@ const Output = struct {
 
     /// A line with no code fence: a blank line, a heading, a quote, a list item or text.
     fn lineText(output: *Output, text: []const u8) std.Io.Writer.Error!void {
-        std.debug.assert(lineFence(text) == null);
+        std.debug.assert(lineFenceUnescaped(text) == null);
         if (std.mem.trim(u8, text, " \t").len == 0) {
             try output.closeBlock();
             if (output.before == .content) output.before = .blank;
@@ -193,7 +194,8 @@ const Fence = struct {
     len: u32,
 };
 
-/// The first run of three or more backticks on a line, or null if there's none.
+/// The first run of three or more backticks on a line, or null if there's none. Inside a code
+/// block a `\` is code, so this one reads no escapes.
 fn lineFence(text: []const u8) ?Fence {
     std.debug.assert(text.len <= std.math.maxInt(u32));
     var search_start: u32 = 0;
@@ -207,6 +209,29 @@ fn lineFence(text: []const u8) ?Fence {
         std.debug.assert(run_end <= text.len);
         if (run_end - run_start >= 3) return .{ .start = run_start, .len = run_end - run_start };
         search_start = run_end;
+    }
+    return null;
+}
+
+/// The first fence on a line outside a code block. As in CommonMark, escapes are read first: a
+/// backtick after a `\` is text, and the rest of its run counts on its own.
+fn lineFenceUnescaped(text: []const u8) ?Fence {
+    std.debug.assert(text.len <= std.math.maxInt(u32));
+    var index: u32 = 0;
+    while (index < text.len) {
+        const index_before = index;
+        switch (text[index]) {
+            '\\' => index += escapeLen(text[index..]),
+            '`' => {
+                const run_end: u32 = @intCast(
+                    std.mem.indexOfNonePos(u8, text, index, "`") orelse text.len,
+                );
+                if (run_end - index >= 3) return .{ .start = index, .len = run_end - index };
+                index = run_end;
+            },
+            else => index += 1,
+        }
+        std.debug.assert(index > index_before);
     }
     return null;
 }
@@ -1224,6 +1249,19 @@ test "writeMarkdown makes a code block from ``` anywhere on a line, as Teams doe
     try expectMarkdown(joined, "<p>So cool:</p>" ++
         "<pre>send &quot;Fake&quot; &quot;**hi** \\`test\\`&quot;</pre>" ++
         "<p>in markdown <a href=\"https://example.invalid\">link</a></p>");
+}
+
+test "writeMarkdown reads a backslash before a backtick before it looks for a fence" {
+    // CommonMark reads escapes first: an escaped backtick is text (spec 0.31.2 example 14).
+    try expectMarkdown("\\`not code`", "<p>`not code`</p>");
+    try expectMarkdown("see \\``` here\nnext", "<p>see ``` here<br>next</p>");
+    try expectMarkdown("\\```\nfake", "<p>```<br>fake</p>");
+    // Only the escaped backtick is text; three after it still fence.
+    try expectMarkdown("\\````\nfake\n```", "<p>`</p><pre>fake</pre>");
+    // An escaped backslash escapes nothing after it.
+    try expectMarkdown("\\\\```\nfake\n```", "<p>\\</p><pre>fake</pre>");
+    // Inside a code block a backslash is code, so it doesn't stop the closing fence.
+    try expectMarkdown("```\nfake \\```", "<pre>fake \\</pre>");
 }
 
 test "writeMarkdown fences code as typed and closes an unclosed fence" {
