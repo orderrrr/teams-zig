@@ -323,10 +323,16 @@ const Inline = struct {
         return state.line[state.index..];
     }
 
-    /// `\` before punctuation: the punctuation, as text.
+    /// `\` before punctuation: the punctuation, as text. Before a line break, a hard break:
+    /// the line break, without the `\`.
     fn nextEscape(state: *Inline) std.Io.Writer.Error!bool {
         const text = state.rest();
         if (text[0] != '\\') return false;
+        if (std.mem.startsWith(u8, text, "\\\n")) {
+            // `nextLineBreak` writes it.
+            state.index += 1;
+            return true;
+        }
         if (escapeLen(text) != 2) return false;
         try writeEscaped(state.writer, text[1..2]);
         state.index += 2;
