@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const Blocks = @import("Blocks.zig");
+const entities = @import("entities.zig");
 const Emphasis = @import("Emphasis.zig");
 
 /// Writes `text`, Markdown you typed, as a message's HTML, reading its blocks as CommonMark
@@ -196,7 +197,7 @@ const MarkdownBlocks = struct {
     }
 };
 
-const inline_special = "\\`[*_~\n";
+const inline_special = "\\`[*_~\n&";
 
 /// Writes a paragraph's or heading's Markdown as inline HTML: `**bold**` or `__bold__`,
 /// `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``, `[text](https://…)`, `\` before
@@ -308,7 +309,19 @@ const Inline = struct {
         if (try state.nextLink()) return;
         if (try state.nextMarker()) return;
         if (try state.nextLineBreak()) return;
+        if (try state.nextReference()) return;
         try state.nextText();
+    }
+
+    /// `&name;`, `&#123;` or `&#x7B;`: the text it stands for, escaped.
+    fn nextReference(state: *Inline) std.Io.Writer.Error!bool {
+        const text = state.rest();
+        if (text[0] != '&') return false;
+        var buffer: [4]u8 = undefined;
+        const reference = entities.referenceAt(text, &buffer) orelse return false;
+        try writeEscaped(state.writer, reference.text);
+        state.index += reference.len;
+        return true;
     }
 
     /// A line break in a paragraph: `<br>`, as Teams' compose box makes one (D2).
@@ -409,7 +422,7 @@ const Inline = struct {
         };
         if (link.kept) {
             try state.writer.writeAll("<a href=\"");
-            try nextLinkWriteUnescaped(state.writer, link.url(state.line));
+            try writeHref(state.writer, link.url(state.line));
             try state.writer.writeAll("\">");
             try text_state.writeAll();
             try state.writer.writeAll("</a>");
@@ -766,17 +779,41 @@ fn escapeLen(text: []const u8) u32 {
     return 1;
 }
 
-/// Writes `text` with each `\` before punctuation dropped, then as `writeEscaped` does.
-fn nextLinkWriteUnescaped(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
-    var rest = text;
-    while (std.mem.indexOfScalar(u8, rest, '\\')) |index| {
-        try writeEscaped(writer, rest[0..index]);
-        const len = escapeLen(rest[index..]);
-        // An escape writes the punctuation after it; a lone `\` is itself.
-        try writeEscaped(writer, rest[index + len - 1 ..][0..1]);
-        rest = rest[index + len ..];
+/// Writes a link's address as an `href`, as CommonMark's reference renderer does: a `\` before
+/// punctuation is dropped, references decode, and each byte outside the safe set is
+/// percent-encoded, so a space is `%20` and `ö` is `%C3%B6`.
+fn writeHref(writer: *std.Io.Writer, url: []const u8) std.Io.Writer.Error!void {
+    var index: u32 = 0;
+    var buffer: [4]u8 = undefined;
+    while (index < url.len) {
+        const byte = url[index];
+        if (byte == '\\') {
+            const len = escapeLen(url[index..]);
+            // An escape writes the punctuation after it; a lone `\` is itself.
+            try writeHrefByte(writer, url[index + len - 1]);
+            index += len;
+            continue;
+        }
+        if (byte == '&') {
+            if (entities.referenceAt(url[index..], &buffer)) |reference| {
+                for (reference.text) |text_byte| try writeHrefByte(writer, text_byte);
+                index += reference.len;
+                continue;
+            }
+        }
+        try writeHrefByte(writer, byte);
+        index += 1;
     }
-    try writeEscaped(writer, rest);
+}
+
+/// Bytes an `href` keeps as they are; `&` is written as `&amp;`.
+const href_safe = "-_.+!*'(),%#@?=;:/,&$~";
+
+fn writeHrefByte(writer: *std.Io.Writer, byte: u8) std.Io.Writer.Error!void {
+    if (byte == '&') return writer.writeAll("&amp;");
+    if (std.ascii.isAlphanumeric(byte)) return writer.writeByte(byte);
+    if (std.mem.indexOfScalar(u8, href_safe, byte) != null) return writer.writeByte(byte);
+    try writer.print("%{X:0>2}", .{byte});
 }
 
 /// Web links only, so a typed `javascript:` or local path stays text. Something but spaces
@@ -815,6 +852,7 @@ const markdown = @import("markdown.zig");
 test {
     // The spec's examples test `writeMarkdown`.
     _ = @import("spec_test.zig");
+    _ = entities;
 }
 
 fn expectInline(line: []const u8, expected_html: []const u8) !void {
@@ -1006,7 +1044,7 @@ test "writeInline closes italic only with the byte that opened it" {
 
 test "writeInline writes web links and leaves others as text" {
     try expectInline("[fake](https://example.invalid/?a=1&b=\"2\")",
-        \\<a href="https://example.invalid/?a=1&amp;b=&quot;2&quot;">fake</a>
+        \\<a href="https://example.invalid/?a=1&amp;b=%222%22">fake</a>
     );
     try expectInline("[fake](javascript:alert(1))", "[fake](javascript:alert(1))");
     try expectInline("[fake](https://)", "[fake](https://)");
@@ -1031,7 +1069,7 @@ test "writeInline reads escapes in link text and an angle-bracket target, as mes
         \\<a href="https://z.example">a]b [c) d\e ` &lt;</a>
     );
     try expectInline("[x](<https://z.example/a b) \\<c\\> \\\\ \\&d>)",
-        \\<a href="https://z.example/a b) &lt;c&gt; \ &amp;d">x</a>
+        \\<a href="https://z.example/a%20b)%20%3Cc%3E%20%5C%20&amp;d">x</a>
     );
     // Still web links only, and an unclosed `<` or a `>` with no `)` after it is text.
     try expectInline("[x](<javascript:alert(1)>)", "[x](&lt;javascript:alert(1)&gt;)");
@@ -1057,7 +1095,7 @@ test "writeInline link escapes: odd escapes, an unescaped [ and both target form
     try expectInline("[x](https://a.example/\\_b)",
         \\<a href="https://a.example/_b">x</a>
     );
-    try expectInline("[x](<https://a.example/\tb>)", "<a href=\"https://a.example/\tb\">x</a>");
+    try expectInline("[x](<https://a.example/\tb>)", "<a href=\"https://a.example/%09b\">x</a>");
     // Only spaces after the scheme is no address.
     try expectInline("[x](<https:// >)", "[x](&lt;https:// &gt;)");
 }
@@ -1074,7 +1112,7 @@ test "writeInline parses links as CommonMark does (spec 0.31.2 examples, web add
         // 489
         .{
             "[link](<https://z.example/my uri>)",
-            "<a href=\"https://z.example/my uri\">link</a>",
+            "<a href=\"https://z.example/my%20uri\">link</a>",
         },
         .{ "[a](<https://z.example/b)c>)", "<a href=\"https://z.example/b)c\">a</a>" }, // 492
         .{ "[link](<https://z.example/foo\\>)", "[link](&lt;https://z.example/foo&gt;)" }, // 493
@@ -1101,7 +1139,7 @@ test "writeInline parses links as CommonMark does (spec 0.31.2 examples, web add
         // 502
         .{
             "[link](https://z.example/foo\\bar)",
-            "<a href=\"https://z.example/foo\\bar\">link</a>",
+            "<a href=\"https://z.example/foo%5Cbar\">link</a>",
         },
         .{ "[link](" ++ url ++ " 'title \"and\" title')", anchor_open ++ "link</a>" }, // 509
         .{ "[link](   " ++ url ++ "  \"title\"  )", anchor_open ++ "link</a>" }, // 510
@@ -1232,7 +1270,11 @@ test "two of the same mark side by side go back through send as one" {
 
 test "a link messages shows goes back through send as the same link" {
     try expectHtmlRoundTrip("<a href=\"https://z.example\">a]b [c) d\\e ` &lt;</a>");
-    try expectHtmlRoundTrip("<a href=\"https://z.example/a b) &lt;c&gt; \\ &amp;d\">x</a>");
+    // The address comes back percent-encoded, as CommonMark writes an `href`.
+    try expectMarkdownRoundTrip(
+        "<a href=\"https://z.example/a b) &lt;c&gt; \\ &amp;d\">x</a>",
+        "<a href=\"https://z.example/a%20b)%20%3Cc%3E%20%5C%20&amp;d\">x</a>",
+    );
     try expectHtmlRoundTrip("see <a href=\"https://z.example/?a=1&amp;b=2\">fake</a>");
     try expectHtmlRoundTrip("[a <a href=\"https://z.example\">b</a>");
 }
@@ -1469,10 +1511,14 @@ test "a random link messages shows goes back through send to the same address" {
         try html_in.writeAll(round_trip_link_open);
         try writeEscaped(&html_in, path);
         try html_in.writeAll("\">");
-        // What `send` must write for the link's start: the same address.
-        const link_start_len: u32 = @intCast(html_in.buffered().len);
         try writeEscaped(&html_in, text);
         try html_in.writeAll("</a>");
+        // What `send` must write for the link's start: the same address, percent-encoded.
+        var link_start_buffer: [round_trip_html_buffer_size]u8 = undefined;
+        var link_start: std.Io.Writer = .fixed(&link_start_buffer);
+        try link_start.writeAll(round_trip_link_open);
+        for (path) |byte| try writeHrefByte(&link_start, byte);
+        try link_start.writeAll("\">");
 
         var shown_buffer: [2 * round_trip_html_buffer_size]u8 = undefined;
         var shown: std.Io.Writer = .fixed(&shown_buffer);
@@ -1483,8 +1529,7 @@ test "a random link messages shows goes back through send to the same address" {
         try writeInline(&html_out, shown.buffered(), .web);
 
         // The text may come back with marks for its `*`, `_` and `~`; the address may not change.
-        const link_start = html_in.buffered()[0..link_start_len];
-        try std.testing.expect(std.mem.startsWith(u8, html_out.buffered(), link_start));
+        try std.testing.expect(std.mem.startsWith(u8, html_out.buffered(), link_start.buffered()));
         try std.testing.expectEqual(1, std.mem.count(u8, html_out.buffered(), "<a href="));
     }
 }

@@ -5,3 +5,9 @@ The CommonMark Spec is licensed under the Creative Commons Attribution-ShareAlik
 International License (CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/
 
 The file is unchanged. This project uses it only as test data, in spec_test.zig.
+
+entities.json is the list of named character references of the HTML Standard, by WHATWG,
+as published at https://html.spec.whatwg.org/entities.json. The HTML Standard is licensed
+under the Creative Commons Attribution 4.0 International License (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/. The file is unchanged; entities.zig builds its
+lookup table from it at compile time.

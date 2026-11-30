@@ -341,11 +341,13 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ numbered list keeps its first number; a line indented to the item's text goes on it), and
 ++
-    \\ `> ` or `>` quotes. A `\\` before punctuation shows that character as typed. A new line is a
+    \\ `> ` or `>` quotes. A `\\` before punctuation shows that character as typed, and `\\` at a
 ++
-    \\ line break; a blank line is kept, and several count as one; between list items a blank line
+    \\ line's end is a line break. `&copy;`, `&#169;` and `&#xA9;` show the character.
 ++
-    \\ spaces the items out instead.
+    \\ A new line is a line break; a blank line is kept, and several count as one; between list
+++
+    \\ items a blank line spaces the items out instead.
 ++
     \\ The tool formats nothing else; it shows as typed.
 ++
@@ -905,11 +907,13 @@ const tools_list_expected =
 ++
     \\ numbered list keeps its first number; a line indented to the item's text goes on it), and
 ++
-    \\ `> ` or `>` quotes. A `\\` before punctuation shows that character as typed. A new line is a
+    \\ `> ` or `>` quotes. A `\\` before punctuation shows that character as typed, and `\\` at a
 ++
-    \\ line break; a blank line is kept, and several count as one; between list items a blank line
+    \\ line's end is a line break. `&copy;`, `&#169;` and `&#xA9;` show the character.
 ++
-    \\ spaces the items out instead.
+    \\ A new line is a line break; a blank line is kept, and several count as one; between list
+++
+    \\ items a blank line spaces the items out instead.
 ++
     \\ The tool formats nothing else; it shows as typed.
 ++
