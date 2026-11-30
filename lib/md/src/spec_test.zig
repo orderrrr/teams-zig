@@ -18,14 +18,14 @@ const Example = struct {
 
 /// Why a listed example doesn't match: the plan's chunk that will make it match.
 const Reason = enum {
-    a6_reference_definitions,
-    b4_links,
+    /// Link reference definitions and the links that use them.
+    a6_b4_reference_links,
     b6_raw_html,
     /// A known limit: a space or punctuation past ASCII counts as a letter when marks pair.
     limit_unicode_flanking,
-    /// The owner's D5: an image is a link with its alt text, so one with none stays text, as
-    /// a link with no text does.
-    deliberate_d5_empty_alt,
+    /// A known limit: a link or image with no text stays text, as an `<a>` with no text can't
+    /// be seen.
+    limit_empty_text,
     /// The owner's D14: an info string of more than one word is the code block's first line.
     deliberate_d14_info_string,
     /// `send` writes the spec's HTML exactly (`&#10;` is a line break character in the text),
@@ -39,23 +39,21 @@ const Listed = struct {
 };
 
 const listed = [_]Listed{
-    .{ .reason = .a6_reference_definitions, .examples = &.{
-        33, 192, 193, 194, 195, 196, 198, 200, 201, 202, 203, 204, 205, 206,
-        207, 208, 210, 214, 215, 216, 217, 218, 317, 573, 576, 577, 582, 583,
-        584, 585, 586, 587, 588, 589, 591, 592, 593,
-    } },
-    .{ .reason = .b4_links, .examples = &.{
-        23, 484, 487, 491, 494, 510, 524, 527, 528, 529, 530, 531, 532, 533,
-        534, 535, 536, 537, 538, 539, 540, 541, 542, 543, 544, 545, 549, 550,
-        553, 554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 564, 565, 566,
-        567, 568, 569, 570, 571,
+    .{ .reason = .a6_b4_reference_links, .examples = &.{
+        23,  33,  192, 193, 194, 195, 196, 198, 200, 201, 202, 203, 204, 205,
+        206, 207, 208, 210, 214, 215, 216, 217, 218, 317, 527, 528, 529, 530,
+        531, 532, 533, 534, 535, 537, 538, 539, 540, 541, 542, 543, 544, 545,
+        549, 550, 553, 554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 564,
+        565, 566, 567, 568, 569, 570, 571, 573, 576, 577, 582, 583, 584, 585,
+        586, 587, 588, 589, 591, 592, 593,
     } },
     .{ .reason = .b6_raw_html, .examples = &.{
-        21, 31, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
+        21,  31,  148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
         160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173,
         174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187,
-        188, 189, 190, 191, 308, 309, 344, 475, 476, 477, 613, 614, 615, 616,
-        617, 623, 625, 626, 627, 628, 629, 630, 631, 642, 643,
+        188, 189, 190, 191, 308, 309, 344, 475, 476, 477, 491, 494, 524, 536,
+        613, 614, 615, 616, 617, 623, 625, 626, 627, 628, 629, 630, 631, 642,
+        643,
     } },
     .{ .reason = .limit_unicode_flanking, .examples = &.{
         353, 354,
@@ -66,8 +64,8 @@ const listed = [_]Listed{
     .{ .reason = .test_entity_line_break, .examples = &.{
         39,
     } },
-    .{ .reason = .deliberate_d5_empty_alt, .examples = &.{
-        581,
+    .{ .reason = .limit_empty_text, .examples = &.{
+        484, 487, 581,
     } },
 };
 

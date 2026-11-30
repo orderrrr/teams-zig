@@ -928,7 +928,7 @@ const TextSpan = struct {
 };
 
 /// The address and optional title at the start of `text`, just after the link's `(`, as
-/// CommonMark reads them: spaces or tabs; then `<…>` up to the first `>` with no `\` before
+/// CommonMark reads them: spaces or tabs, here and below with at most one line ending; then `<…>` up to the first `>` with no `\` before
 /// it (no `<` or line break inside), or a bare address with no space or control character
 /// whose parentheses pair up or are escaped; then, after spaces or tabs, an optional title in
 /// `"…"`, `'…'` or `(…)`; then spaces or tabs and `)`.
@@ -1004,11 +1004,14 @@ fn linksFindTargetBare(text: []const u8, start: u32) ?LinkTargetUrl {
     return .{ .url_start = start, .url_end = index, .end = index };
 }
 
-/// Where the spaces and tabs from `text[start]` on end.
+/// Where the spaces and tabs from `text[start]` on end, with at most one line ending among
+/// them.
 fn linksFindTargetSpaces(text: []const u8, start: u32) u32 {
     std.debug.assert(start <= text.len);
     const end = std.mem.indexOfNonePos(u8, text, start, " \t") orelse text.len;
-    return @intCast(end);
+    if (!std.mem.startsWith(u8, text[end..], "\n")) return @intCast(end);
+    const end_next = std.mem.indexOfNonePos(u8, text, end + 1, " \t") orelse text.len;
+    return @intCast(end_next);
 }
 
 /// Where a title that `text[start]` opens ends, just after its closing quote or `)`; null if
@@ -1490,6 +1493,7 @@ test "writeInline parses links as CommonMark does (spec 0.31.2 examples, web add
             titled ++ "title &quot;and&quot; title\">link</a>",
         }, // 509
         .{ "[link](   " ++ url ++ "  \"title\"  )", titled ++ "title\">link</a>" }, // 510
+        .{ "[link](   " ++ url ++ "\n  \"title\"  )", titled ++ "title\">link</a>" }, // 510
         .{ "[link] (" ++ url ++ ")", "[link] (" ++ url ++ ")" }, // 511
         .{ "[link [foo [bar]]](" ++ url ++ ")", anchor_open ++ "link [foo [bar]]</a>" }, // 512
         .{ "[link] bar](" ++ url ++ ")", "[link] bar](" ++ url ++ ")" }, // 513
