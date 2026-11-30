@@ -2,6 +2,9 @@
 //! same forms. Every typed character is HTML-escaped, so nothing typed becomes markup.
 
 const std = @import("std");
+const Emphasis = @import("emphasis.zig").Emphasis;
+const emphasis_none = @import("emphasis.zig").none;
+const emphasis_run_count_max = @import("emphasis.zig").run_count_max;
 
 /// Writes `text`, Markdown you typed, as a message's HTML. Lines are paragraphs (lines next to
 /// each other share one, split by `<br>`), and a blank line between them stays. Lines starting
@@ -295,42 +298,73 @@ fn lineTextNumberStart(text: []const u8) ?u32 {
     return @intCast(digit_count + 2);
 }
 
-/// Inline markup that wraps text, as Markdown markers and HTML tags.
-const Mark = enum {
-    bold,
-    italic,
-    strike,
-
-    fn tagName(mark: Mark) []const u8 {
-        return switch (mark) {
-            .bold => "b",
-            .italic => "i",
-            .strike => "s",
-        };
-    }
-};
-
-const mark_count = std.enums.values(Mark).len;
-
-/// A marker found in the text: which mark, and how many bytes it takes.
-const MarkerAt = struct {
-    mark: Mark,
-    len: u8,
-};
-
 /// The bytes that can start markup, so plain text runs up to the next of them.
 const inline_special = "\\`[*_~";
 
 /// Writes one line of Markdown as inline HTML: `**bold**` or `__bold__`, `_italic_` or `*italic*`,
 /// `~~strike~~`, `` `code` ``, `[text](https://…)`, and `\` before punctuation for a literal.
-/// A marker without a partner on the line is text. Marks still open at the end are closed.
+/// Markers pair as CommonMark pairs them (`emphasis.zig`); a marker with no partner is text.
 fn writeInline(writer: *std.Io.Writer, line: []const u8) std.Io.Writer.Error!void {
     std.debug.assert(std.mem.indexOfScalar(u8, line, '\n') == null);
     std.debug.assert(line.len <= std.math.maxInt(u32));
     var links_buffer: [link_count_max]Link = undefined;
     const links = linksFind(line, &links_buffer);
-    var state: Inline = .{ .writer = writer, .line = line, .links = links };
+    var emphasis: Emphasis = .{};
+    emphasisFind(&emphasis, line, links);
+    var state: Inline = .{
+        .writer = writer,
+        .line = line,
+        .links = links,
+        .emphasis = &emphasis,
+    };
     try state.writeAll();
+}
+
+/// Reads the line's marker runs into `emphasis` and pairs them: the text of each link apart, as
+/// a link can't share a pair with what's outside it, then the rest of the line.
+fn emphasisFind(emphasis: *Emphasis, line: []const u8, links: []const Link) void {
+    var chain: Emphasis.Chain = .{};
+    var index: u32 = 0;
+    for (links) |link| {
+        emphasisFindRuns(emphasis, &chain, line, index, link.open);
+        var text_chain: Emphasis.Chain = .{};
+        emphasisFindRuns(emphasis, &text_chain, line, link.open + 1, link.close);
+        emphasis.process(text_chain);
+        index = link.end;
+    }
+    emphasisFindRuns(emphasis, &chain, line, index, @intCast(line.len));
+    emphasis.process(chain);
+}
+
+/// Adds the marker runs of `line[start..end]`, which holds no link, to `chain`, reading escapes
+/// and code as `Inline.next` does: neither holds a marker.
+fn emphasisFindRuns(
+    emphasis: *Emphasis,
+    chain: *Emphasis.Chain,
+    line: []const u8,
+    start: u32,
+    end: u32,
+) void {
+    std.debug.assert(start <= end);
+    std.debug.assert(end <= line.len);
+    const text = line[0..end];
+    var index = start;
+    while (index < end) {
+        const index_before = index;
+        switch (text[index]) {
+            '\\' => index += escapeLen(text[index..]),
+            '`' => index = linksFindCodeEnd(text, index),
+            '*', '_', '~' => {
+                const run_end: u32 = @intCast(
+                    std.mem.indexOfNonePos(u8, text, index, text[index .. index + 1]) orelse end,
+                );
+                emphasis.add(chain, line, index, run_end);
+                index = run_end;
+            },
+            else => index += 1,
+        }
+        std.debug.assert(index > index_before);
+    }
 }
 
 /// One line on its way to inline HTML.
@@ -339,21 +373,18 @@ const Inline = struct {
     line: []const u8,
     /// Where the next unwritten byte is.
     index: u32 = 0,
-    /// The open marks, outermost first.
-    marks_open: [mark_count]MarkOpen = undefined,
-    marks_open_count: u8 = 0,
     /// The line's links, by where they start (see `linksFind`).
     links: []const Link,
     /// The first of `links` not yet written or passed.
     link_next: u32 = 0,
+    /// The whole line's marker runs and their pairs (see `emphasisFind`).
+    emphasis: *const Emphasis,
+    /// The first run of `emphasis` not yet written or passed.
+    run_next: u32 = 0,
+    /// Where `line` starts in the whole line: past a link's `[` for its text.
+    offset: u32 = 0,
 
-    /// An open mark and the byte that opened it, so `_` doesn't close what `*` opened.
-    const MarkOpen = struct {
-        mark: Mark,
-        byte: u8,
-    };
-
-    /// Writes the whole line, then closes the marks still open.
+    /// Writes the whole line; the pairs nest, so every tag opened is closed.
     fn writeAll(state: *Inline) std.Io.Writer.Error!void {
         while (state.index < state.line.len) {
             const index_before = state.index;
@@ -361,7 +392,6 @@ const Inline = struct {
             // Checked after success only: a failed write leaves the index where it was.
             std.debug.assert(state.index > index_before);
         }
-        try state.finish();
     }
 
     /// Writes the next piece of the line: an escape, code, a link, a marker or plain text.
@@ -440,6 +470,9 @@ const Inline = struct {
             .writer = state.writer,
             .line = state.line[link.open + 1 .. link.close],
             .links = &.{},
+            .emphasis = state.emphasis,
+            .run_next = state.run_next,
+            .offset = state.offset + link.open + 1,
         };
         if (link.kept) {
             try state.writer.writeAll("<a href=\"");
@@ -459,117 +492,32 @@ const Inline = struct {
         return true;
     }
 
-    /// `**`, `__`, `~~`, `*` or `_`: closes the innermost mark, opens a new one, or is text.
+    /// A marker run that `emphasisFind` read starting here: the tags it closes, its bytes no
+    /// pair took, as text, then the tags it opens.
     fn nextMarker(state: *Inline) std.Io.Writer.Error!bool {
-        const marker = markerAt(state.line, state.index) orelse return false;
-        if (try state.nextMarkerRunText()) return true;
-        if (try state.nextMarkerClose(marker)) return true;
-        if (try state.nextMarkerOpen(marker)) return true;
-        if (try state.nextMarkerBoldAsItalic(marker)) return true;
-        try writeEscaped(state.writer, state.rest()[0..marker.len]);
-        state.index += marker.len;
-        return true;
-    }
-
-    /// A run with no mark of its byte open and nothing after it that could close is text, whole,
-    /// so a long run is read in one pass, not one byte at a time.
-    fn nextMarkerRunText(state: *Inline) std.Io.Writer.Error!bool {
-        const byte = state.line[state.index];
-        for (state.marks_open[0..state.marks_open_count]) |open| {
-            if (open.byte == byte) return false;
+        const emphasis = state.emphasis;
+        const at = state.offset + state.index;
+        // Runs in a link's text, written apart, are passed over.
+        while (state.run_next < emphasis.runs_count) : (state.run_next += 1) {
+            if (emphasis.runs[state.run_next].start >= at) break;
         }
-        const run = markerRun(state.line, state.index);
-        if (markerCloserFind(state.line, run.end, byte)) return false;
-        try writeEscaped(state.writer, state.line[state.index..run.end]);
-        state.index = run.end;
-        return true;
-    }
+        if (state.run_next == emphasis.runs_count) return false;
+        const run = emphasis.runs[state.run_next];
+        if (run.start != at) return false;
+        state.run_next += 1;
+        std.debug.assert(state.index + run.len <= state.line.len);
 
-    /// Closes the innermost mark, if `marker` is its partner.
-    fn nextMarkerClose(state: *Inline, marker: MarkerAt) std.Io.Writer.Error!bool {
-        if (state.marks_open_count == 0) return false;
-        const innermost = state.marks_open[state.marks_open_count - 1];
-        if (innermost.mark != marker.mark) return false;
-        if (innermost.byte != state.line[state.index]) return false;
-        if (!markerCanClose(state.line, state.index)) return false;
-        try state.writer.print("</{s}>", .{marker.mark.tagName()});
-        state.marks_open_count -= 1;
-        state.index += marker.len;
-        return true;
-    }
-
-    /// A `**` or `__` that is no bold may hold an italic's end, as in `_foo__`, or start, as in
-    /// `__foo_`: its first byte tries to close an italic, else is text, so the next byte may open
-    /// one.
-    fn nextMarkerBoldAsItalic(state: *Inline, marker: MarkerAt) std.Io.Writer.Error!bool {
-        if (marker.mark != .bold) return false;
-        // A run that could both open and close stays whole, as in `*foo**bar*` (CommonMark's
-        // rule of 3).
-        if (state.nextMarkerOpensAndCloses()) return false;
-        if (try state.nextMarkerClose(.{ .mark = .italic, .len = 1 })) return true;
-        // Inside bold, bold written the other way stays whole and as typed, as in
-        // `**call __init__ now**`: no italic opens in it.
-        for (state.marks_open[0..state.marks_open_count]) |open| {
-            if (open.mark == .bold) return false;
+        var close = run.closes_first;
+        while (close != emphasis_none) : (close = emphasis.pairs[close].closes_next) {
+            try state.writer.print("</{s}>", .{emphasis.pairs[close].kind.tagName()});
         }
-        try writeEscaped(state.writer, state.rest()[0..1]);
-        state.index += 1;
-        return true;
-    }
-
-    /// Whether the marker's run could both open and close a mark (`nextMarkerOpenAllowed` and
-    /// `markerCanClose`), as in `*foo**bar*`.
-    fn nextMarkerOpensAndCloses(state: *const Inline) bool {
-        if (!state.nextMarkerOpenAllowed()) return false;
-        return markerCanClose(state.line, state.index);
-    }
-
-    /// Opens a mark, if it isn't open already and a partner follows on the line.
-    fn nextMarkerOpen(state: *Inline, marker: MarkerAt) std.Io.Writer.Error!bool {
-        for (state.marks_open[0..state.marks_open_count]) |open| {
-            if (open.mark == marker.mark) return false;
+        try state.writer.splatByteAll(run.byte, run.len_left);
+        var open = run.opens_first;
+        while (open != emphasis_none) : (open = emphasis.pairs[open].opens_next) {
+            try state.writer.print("<{s}>", .{emphasis.pairs[open].kind.tagName()});
         }
-        if (!state.nextMarkerOpenAllowed()) return false;
-        if (!state.nextMarkerOpenCloserAfter(marker)) return false;
-        std.debug.assert(state.marks_open_count < mark_count);
-        state.marks_open[state.marks_open_count] = .{
-            .mark = marker.mark,
-            .byte = state.line[state.index],
-        };
-        state.marks_open_count += 1;
-        try state.writer.print("<{s}>", .{marker.mark.tagName()});
-        state.index += marker.len;
+        state.index += run.len;
         return true;
-    }
-
-    /// The marker at `index` opens if text follows its run of marker bytes; `_` also needs no
-    /// letter or digit before the run, so `snake_case_name` stays as typed.
-    fn nextMarkerOpenAllowed(state: *const Inline) bool {
-        const run = markerRun(state.line, state.index);
-        if (run.end == state.line.len) return false;
-        if (std.ascii.isWhitespace(state.line[run.end])) return false;
-        if (state.line[state.index] != '_') return true;
-        if (run.start == 0) return true;
-        return !std.ascii.isAlphanumeric(state.line[run.start - 1]);
-    }
-
-    /// Whether a partner for the marker at `index`, the same bytes and able to close, follows on
-    /// the line. Every byte of a run flanks alike, so a run that can't close is skipped whole:
-    /// quadratic per line at worst (`_a _a _a …`), which the 16 KiB cap on what `send` takes
-    /// keeps near a fifth of a second.
-    fn nextMarkerOpenCloserAfter(state: *const Inline, marker: MarkerAt) bool {
-        std.debug.assert(state.index < state.line.len);
-        var candidate: u32 = state.index + marker.len;
-        while (candidate < state.line.len) : (candidate += 1) {
-            const found = markerAt(state.line, candidate) orelse continue;
-            if (state.line[candidate] != state.line[state.index]) continue;
-            if (!markerCanClose(state.line, candidate)) {
-                candidate = markerRun(state.line, candidate).end - 1;
-                continue;
-            }
-            if (found.mark == marker.mark) return true;
-        }
-        return false;
     }
 
     /// Plain text, up to the next byte that could start markup.
@@ -579,68 +527,7 @@ const Inline = struct {
         try writeEscaped(state.writer, text[0 .. run_len + 1]);
         state.index += @intCast(run_len + 1);
     }
-
-    /// Closes the marks still open, innermost first.
-    fn finish(state: *Inline) std.Io.Writer.Error!void {
-        while (state.marks_open_count > 0) {
-            state.marks_open_count -= 1;
-            const open = state.marks_open[state.marks_open_count];
-            try state.writer.print("</{s}>", .{open.mark.tagName()});
-        }
-    }
 };
-
-/// The marker at `line[index]`, if any: `**`, `__`, `~~`, `*` or `_`.
-fn markerAt(line: []const u8, index: u32) ?MarkerAt {
-    std.debug.assert(index < line.len);
-    const text = line[index..];
-    if (std.mem.startsWith(u8, text, "**")) return .{ .mark = .bold, .len = 2 };
-    if (std.mem.startsWith(u8, text, "__")) return .{ .mark = .bold, .len = 2 };
-    if (std.mem.startsWith(u8, text, "~~")) return .{ .mark = .strike, .len = 2 };
-    if (text[0] == '*') return .{ .mark = .italic, .len = 1 };
-    if (text[0] == '_') return .{ .mark = .italic, .len = 1 };
-    return null;
-}
-
-/// The marker at `line[index]` closes if text precedes its run of marker bytes; `_` also needs
-/// no letter or digit after the run.
-fn markerCanClose(line: []const u8, index: u32) bool {
-    const run = markerRun(line, index);
-    if (run.start == 0) return false;
-    if (std.ascii.isWhitespace(line[run.start - 1])) return false;
-    if (line[index] != '_') return true;
-    if (run.end == line.len) return true;
-    return !std.ascii.isAlphanumeric(line[run.end]);
-}
-
-/// Whether a run of `byte` that could close starts at or after `start`; runs that can't are
-/// skipped whole, so this is one pass.
-fn markerCloserFind(line: []const u8, start: u32, byte: u8) bool {
-    std.debug.assert(start <= line.len);
-    var candidate = start;
-    while (candidate < line.len) : (candidate += 1) {
-        if (line[candidate] != byte) continue;
-        if (markerCanClose(line, candidate)) return true;
-        candidate = markerRun(line, candidate).end - 1;
-    }
-    return false;
-}
-
-/// The run of the byte at `line[index]` around it: as in CommonMark, what flanks a whole run of
-/// `*`, `_` or `~` decides whether a marker in it opens or closes, so `____` alone is text.
-fn markerRun(line: []const u8, index: u32) struct { start: u32, end: u32 } {
-    std.debug.assert(index < line.len);
-    std.debug.assert(line.len <= std.math.maxInt(u32));
-    const byte = line[index];
-    const start: u32 = if (std.mem.lastIndexOfNone(u8, line[0..index], &.{byte})) |before|
-        @intCast(before + 1)
-    else
-        0;
-    const end: u32 = @intCast(std.mem.indexOfNonePos(u8, line, index, &.{byte}) orelse line.len);
-    std.debug.assert(start <= index);
-    std.debug.assert(end > index);
-    return .{ .start = start, .end = end };
-}
 
 /// The most links found on a line; past it, the rest of the line is text. `send` takes at most
 /// 16 KiB and the shortest web link, `link_shortest`, takes 13 bytes, so this finds every link
@@ -1063,16 +950,41 @@ test "writeInline reads __ as bold, with the _ rules (spec 0.31.2 examples)" {
     for (runs) |case| try expectInline(case[0], case[1]);
     try expectInline("Name: ____ Date: ____", "Name: ____ Date: ____");
     try expectInline("_foo__ bar", "<i>foo</i>_ bar");
-    try expectInline("___foo___", "<b><i>foo</i></b>");
-    try expectInline("***foo***", "<b><i>foo</i></b>");
+    try expectInline("___foo___", "<i><b>foo</b></i>");
+    try expectInline("***foo***", "<i><b>foo</b></i>");
     // Bold that `**` opened closes only at `**`.
     try expectInline("**a__ b**", "<b>a__ b</b>");
     try expectInline("snake__case__name", "snake__case__name");
 }
 
-test "writeInline keeps bold or italic inside the same kind written the other way as typed" {
-    try expectInline("**call __init__ now**", "<b>call __init__ now</b>");
-    try expectInline("__a **b** c__", "<b>a **b** c</b>");
+test "writeInline pairs markers as CommonMark does, rule of 3 included (pandoc checks)" {
+    // A run that can both open and close pairs only if the two runs' lengths don't sum to a
+    // multiple of 3; each closer takes the nearest opener it may.
+    try expectInline("see **foo*bar", "see **foo*bar");
+    try expectInline("x **a*b*", "x **a<i>b</i>");
+    try expectInline("x **_*_", "x **<i>*</i>");
+    try expectInline("x **_*a*", "x **_<i>a</i>");
+}
+
+test "writeInline reads marker runs up to its limit, then the rest of the line as text" {
+    const italic_count = 600;
+    // Each `*a*` holds two runs, so the limit ends pairing after half as many.
+    const italic_count_paired = @divExact(emphasis_run_count_max, 2);
+    var line: [italic_count * "*a* ".len]u8 = undefined;
+    for (0..italic_count) |index| @memcpy(line[index * 4 ..][0..4], "*a* ");
+    const expected_len = italic_count_paired * "<i>a</i> ".len +
+        (italic_count - italic_count_paired) * "*a* ".len;
+    var expected: [expected_len]u8 = undefined;
+    for (0..italic_count_paired) |index| @memcpy(expected[index * 9 ..][0..9], "<i>a</i> ");
+    for (0..italic_count - italic_count_paired) |index| {
+        @memcpy(expected[italic_count_paired * 9 + index * 4 ..][0..4], "*a* ");
+    }
+    try expectInline(&line, &expected);
+}
+
+test "writeInline nests bold in bold, as CommonMark does (pandoc checks)" {
+    try expectInline("**call __init__ now**", "<b>call <b>init</b> now</b>");
+    try expectInline("__a **b** c__", "<b>a <b>b</b> c</b>");
     // Closing an italic inside bold still works (spec 0.31.2 example 431).
     try expectInline("**foo *bar***", "<b>foo <i>bar</i></b>");
 }
@@ -1085,8 +997,8 @@ test "writeInline reads a marker run as long as send takes in linear passes" {
     try expectInline(&line, &line);
 }
 
-test "writeInline closes marks left open by crossed markers" {
-    try expectInline("**a _b** c_", "<b>a <i>b** c</i></b>");
+test "writeInline leaves a marker crossed by a pair as text, as CommonMark does" {
+    try expectInline("**a _b** c_", "<b>a _b</b> c_");
 }
 
 test "writeInline closes italic only with the byte that opened it" {
