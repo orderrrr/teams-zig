@@ -327,11 +327,11 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ and its backticks are read in the line; a line with at least as many closes it; one word
 ++
-    \\ after the opening run names the
+    \\ after the opening run names the language and is dropped, longer text is the first code
 ++
-    \\ language and is dropped, longer text is the first code line; an unclosed one runs to the
+    \\ line; an unclosed one runs to the end), lines indented four spaces as code (after a blank
 ++
-    \\ end), lines indented four spaces as code (after a blank line if they follow text),
+    \\ line if they follow text),
 ++
     \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
 ++
@@ -893,11 +893,11 @@ const tools_list_expected =
 ++
     \\ and its backticks are read in the line; a line with at least as many closes it; one word
 ++
-    \\ after the opening run names the
+    \\ after the opening run names the language and is dropped, longer text is the first code
 ++
-    \\ language and is dropped, longer text is the first code line; an unclosed one runs to the
+    \\ line; an unclosed one runs to the end), lines indented four spaces as code (after a blank
 ++
-    \\ end), lines indented four spaces as code (after a blank line if they follow text),
+    \\ line if they follow text),
 ++
     \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
 ++
