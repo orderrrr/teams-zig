@@ -332,7 +332,7 @@ fn runSend(
 
     var html: Io.Writer.Allocating = .init(arena);
     // An Allocating writer fails only when it can't grow.
-    md.writeMarkdownAsHtml(&html.writer, send.text) catch return error.OutOfMemory;
+    md.writeMarkdownAsHtml(&html.writer, send.text, .web) catch return error.OutOfMemory;
     // The text holds more than whitespace (see `Command.parse`), so some HTML comes out.
     std.debug.assert(html.written().len > 0);
     if (html.written().len > chat.Client.content_size_max) return error.SendTextTooLong;

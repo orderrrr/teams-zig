@@ -8,9 +8,13 @@ const Emphasis = @import("Emphasis.zig");
 /// each other share one, split by `<br>`), and a blank line between them stays. Lines starting
 /// `#`–`###`, `> `, `- `/`* `/`+ ` or `1. ` are headings, quotes and list items. Three or more
 /// backticks anywhere, unless a `\` escapes the first, fence a code block, kept as typed, as in
-/// Teams. `\r` is dropped.
-pub fn writeMarkdown(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
-    var output: Output = .{ .writer = writer };
+/// Teams. `\r` is dropped. `links` says which addresses become links.
+pub fn writeMarkdown(
+    writer: *std.Io.Writer,
+    text: []const u8,
+    links: LinkPolicy,
+) std.Io.Writer.Error!void {
+    var output: Output = .{ .writer = writer, .links = links };
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line_raw| {
         const line = std.mem.trimEnd(u8, line_raw, "\r");
@@ -19,9 +23,18 @@ pub fn writeMarkdown(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Err
     try output.finish();
 }
 
+/// Which link addresses `writeMarkdown` writes as links; the rest of a link is text.
+pub const LinkPolicy = enum {
+    /// `http` and `https` only, for `send`: a typed `javascript:` or local path stays text.
+    web,
+    /// Any address, for the CommonMark spec's examples, whose links are mostly local paths.
+    any,
+};
+
 /// The HTML written so far, as far as the next line depends on it.
 const Output = struct {
     writer: *std.Io.Writer,
+    links: LinkPolicy,
     block: Block = .none,
     /// What came before the next block: nothing yet, content, or content and then a blank line,
     /// which the next block keeps.
@@ -102,14 +115,14 @@ const Output = struct {
         if (lineTextHeadingLevel(text)) |level| {
             try output.startBlock(.none);
             try output.writer.print("<h{d}>", .{level});
-            try writeInline(output.writer, text[level + 1 ..]);
+            try writeInline(output.writer, text[level + 1 ..], output.links);
             try output.writer.print("</h{d}>", .{level});
             return;
         }
         if (lineTextQuoteStart(text)) |start| {
             try output.continueBlock(.quote, "<blockquote>");
             try output.writer.writeAll("<p>");
-            try writeInline(output.writer, text[start..]);
+            try writeInline(output.writer, text[start..], output.links);
             try output.writer.writeAll("</p>");
             return;
         }
@@ -125,7 +138,7 @@ const Output = struct {
             try output.startBlock(.paragraph);
             try output.writer.writeAll("<p>");
         }
-        try writeInline(output.writer, text);
+        try writeInline(output.writer, text, output.links);
     }
 
     fn lineTextItem(output: *Output, list: Block, item: []const u8) std.Io.Writer.Error!void {
@@ -136,7 +149,7 @@ const Output = struct {
         };
         try output.continueBlock(list, open_tag);
         try output.writer.writeAll("<li>");
-        try writeInline(output.writer, item);
+        try writeInline(output.writer, item, output.links);
         try output.writer.writeAll("</li>");
     }
 
@@ -302,11 +315,15 @@ const inline_special = "\\`[*_~";
 /// Writes one line of Markdown as inline HTML: `**bold**` or `__bold__`, `_italic_` or `*italic*`,
 /// `~~strike~~`, `` `code` ``, `[text](https://…)`, and `\` before punctuation for a literal.
 /// Markers pair as CommonMark pairs them (`Emphasis.zig`); a marker with no partner is text.
-fn writeInline(writer: *std.Io.Writer, line: []const u8) std.Io.Writer.Error!void {
+fn writeInline(
+    writer: *std.Io.Writer,
+    line: []const u8,
+    policy: LinkPolicy,
+) std.Io.Writer.Error!void {
     std.debug.assert(std.mem.indexOfScalar(u8, line, '\n') == null);
     std.debug.assert(line.len <= std.math.maxInt(u32));
     var links_buffer: [link_count_max]Link = undefined;
-    const links = linksFind(line, &links_buffer);
+    const links = linksFind(line, policy, &links_buffer);
     var emphasis: Emphasis = .{};
     emphasisFind(&emphasis, line, links);
     var state: Inline = .{
@@ -565,11 +582,14 @@ const Link = struct {
         return line[link.url_start..link.url_end];
     }
 
-    /// Whether `send` writes it as a link: it has text, and a web address. An `<a>` with no
-    /// text is a link no one can see.
-    fn sendable(link: *const Link, line: []const u8) bool {
+    /// Whether `send` writes it as a link: it has text, and an address `policy` allows. An
+    /// `<a>` with no text is a link no one can see.
+    fn sendable(link: *const Link, line: []const u8, policy: LinkPolicy) bool {
         if (link.close == link.open + 1) return false;
-        return linksFindAllowed(link.url(line));
+        return switch (policy) {
+            .web => linksFindAllowed(link.url(line)),
+            .any => true,
+        };
     }
 };
 
@@ -583,9 +603,13 @@ comptime {
 /// `[` still open when a link is found is text, and a link's address is not searched. Every
 /// link CommonMark finds is listed, with `kept` set if `send` writes it as a link
 /// (`Link.sendable`), so that one it doesn't is written as text the same way.
-fn linksFind(line: []const u8, buffer: *[link_count_max]Link) []const Link {
+fn linksFind(
+    line: []const u8,
+    policy: LinkPolicy,
+    buffer: *[link_count_max]Link,
+) []const Link {
     std.debug.assert(line.len <= std.math.maxInt(u32));
-    var find: LinksFind = .{ .line = line, .links = buffer };
+    var find: LinksFind = .{ .line = line, .policy = policy, .links = buffer };
     find.run();
     return buffer[0..find.links_count];
 }
@@ -593,6 +617,7 @@ fn linksFind(line: []const u8, buffer: *[link_count_max]Link) []const Link {
 /// The state of one `linksFind` pass.
 const LinksFind = struct {
     line: []const u8,
+    policy: LinkPolicy,
     links: *[link_count_max]Link,
     links_count: u32 = 0,
     /// The `[` still open, outermost first.
@@ -639,8 +664,9 @@ const LinksFind = struct {
         find.openers_count -= 1;
         const opener = find.openers[find.openers_count];
         if (opener.holds_link) return;
-        const link = linksFindAt(find.line, .{ .open = opener.index, .close = close_index }) orelse
+        var link = linksFindAt(find.line, .{ .open = opener.index, .close = close_index }) orelse
             return;
+        link.kept = link.sendable(find.line, find.policy);
 
         // Every `[` still open holds this link now, so none is a link; its address is not
         // searched for brackets.
@@ -684,16 +710,15 @@ fn linksFindAt(line: []const u8, brackets: LinkBrackets) ?Link {
     std.debug.assert(close + 2 <= url_start);
     std.debug.assert(url_start <= url_end);
     std.debug.assert(url_end < end);
-    var link: Link = .{
+    return .{
         .open = open,
         .close = close,
         .end = end,
         .url_start = url_start,
         .url_end = url_end,
+        // `LinksFind.close` decides it by the link policy.
         .kept = false,
     };
-    link.kept = link.sendable(line);
-    return link;
 }
 
 /// Where the code span starting at `line[start]` ends, as `Inline.nextCode` reads it: after the
@@ -873,7 +898,7 @@ fn expectInline(line: []const u8, expected_html: []const u8) !void {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
-    try writeInline(&out.writer, line);
+    try writeInline(&out.writer, line, .web);
     try std.testing.expectEqualStrings(expected_html, out.written());
 }
 
@@ -881,7 +906,7 @@ fn expectInline(line: []const u8, expected_html: []const u8) !void {
 fn expectInlineRoundTrip(line: []const u8, shown: []const u8) !void {
     var html: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html.deinit();
-    try writeInline(&html.writer, line);
+    try writeInline(&html.writer, line, .web);
 
     var back: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer back.deinit();
@@ -1236,7 +1261,7 @@ test "writeInline writes links past its count limit as text" {
     };
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
-    try writeInline(&out.writer, &line);
+    try writeInline(&out.writer, &line, .web);
     try std.testing.expectEqual(link_count_max, std.mem.count(u8, out.written(), "<a href="));
     try std.testing.expect(std.mem.endsWith(u8, out.written(), "</a>" ++ link_shortest));
 }
@@ -1249,7 +1274,7 @@ fn expectHtmlRoundTrip(html_in: []const u8) !void {
 
     var html_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html_out.deinit();
-    try writeInline(&html_out.writer, shown.written());
+    try writeInline(&html_out.writer, shown.written(), .web);
     try std.testing.expectEqualStrings(html_in, html_out.written());
 }
 
@@ -1261,7 +1286,7 @@ fn expectMarkdownRoundTrip(html_in: []const u8, html_expected: []const u8) !void
 
     var html_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html_out.deinit();
-    try writeInline(&html_out.writer, shown.written());
+    try writeInline(&html_out.writer, shown.written(), .web);
     try std.testing.expectEqualStrings(html_expected, html_out.written());
 }
 
@@ -1302,7 +1327,7 @@ fn expectMarkdown(text: []const u8, expected_html: []const u8) !void {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
-    try writeMarkdown(&out.writer, text);
+    try writeMarkdown(&out.writer, text, .web);
     try std.testing.expectEqualStrings(expected_html, out.written());
 }
 
@@ -1315,7 +1340,7 @@ fn expectRoundTrip(text: []const u8) !void {
 fn expectRoundTripShown(text: []const u8, shown: []const u8) !void {
     var html: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html.deinit();
-    try writeMarkdown(&html.writer, text);
+    try writeMarkdown(&html.writer, text, .web);
 
     var back: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer back.deinit();
@@ -1472,7 +1497,7 @@ test "a random link messages shows goes back through send to the same address" {
 
         var html_out_buffer: [2 * round_trip_html_buffer_size]u8 = undefined;
         var html_out: std.Io.Writer = .fixed(&html_out_buffer);
-        try writeInline(&html_out, shown.buffered());
+        try writeInline(&html_out, shown.buffered(), .web);
 
         // The text may come back with marks for its `*`, `_` and `~`; the address may not change.
         const link_start = html_in.buffered()[0..link_start_len];

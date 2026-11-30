@@ -1,0 +1,7 @@
+spec-0.31.2.json holds the examples of the CommonMark Spec, version 0.31.2
+(2024-01-28), by John MacFarlane, as published at https://spec.commonmark.org/0.31.2/spec.json.
+
+The CommonMark Spec is licensed under the Creative Commons Attribution-ShareAlike 4.0
+International License (CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/
+
+The file is unchanged. This project uses it only as test data, in spec_test.zig.

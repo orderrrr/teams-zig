@@ -15,4 +15,5 @@ pub const link_shortest = teams_html.link_shortest;
 
 test {
     @import("std").testing.refAllDecls(@This());
+    _ = @import("spec_test.zig");
 }
