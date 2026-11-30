@@ -21,8 +21,10 @@ pub fn writeHtml(writer: *std.Io.Writer, content: []const u8) std.Io.Writer.Erro
     var probe_output: Output = .{ .writer = &probe.writer, .italics = .{ .probe = &probe } };
     // The probe's writer takes every byte.
     writeHtmlTo(&probe_output, content) catch unreachable;
-    var output: Output = .{ .writer = writer, .italics = .{ .written = &probe.stars } };
+    var output: Output = .{ .writer = writer, .italics = .{ .noted = &probe } };
     try writeHtmlTo(&output, content);
+    // Both passes met the same italics.
+    std.debug.assert(output.italic_count == probe_output.italic_count);
 }
 
 fn writeHtmlTo(output: *Output, content: []const u8) std.Io.Writer.Error!void {
@@ -35,15 +37,17 @@ fn writeHtmlTo(output: *Output, content: []const u8) std.Io.Writer.Error!void {
     try output.finish();
 }
 
-/// The most italics whose marker the first pass of `writeHtml` notes; past it, an italic is
-/// `_`, as before `messages` chose.
+/// The most italic openers the first pass of `writeHtml` notes; past it, an italic is `_`, as
+/// before `messages` chose. An italic open across a line end opens again on the next line, so
+/// each line of it counts. Its bit set takes 512 bytes on the stack; Teams messages with more
+/// italic openers than this are rare, and the rest still show, as `_`.
 const italic_count_max = 4096;
 
 /// How `Output` writes italics: noting them in the first pass, then as noted.
 const Italics = union(enum) {
     probe: *ItalicProbe,
-    /// The italics `*` is written for.
-    written: *const std.StaticBitSet(italic_count_max),
+    /// The first pass's notes, which say which italics are `*`.
+    noted: *const ItalicProbe,
 };
 
 /// The first pass of `writeHtml`: a writer that keeps nothing, and which italics have a word
@@ -56,8 +60,14 @@ const ItalicProbe = struct {
     stars: std.StaticBitSet(italic_count_max) = .empty,
     /// The italic whose closer was the last thing written, waiting to see the next byte.
     closer_last: ?u32 = null,
+    /// The last byte written, if any.
+    byte_last: ?u8 = null,
 
-    fn drain(writer: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+    fn drain(
+        writer: *std.Io.Writer,
+        data: []const []const u8,
+        splat: usize,
+    ) std.Io.Writer.Error!usize {
         const probe: *ItalicProbe = @fieldParentPtr("writer", writer);
         std.debug.assert(data.len > 0);
         var len: usize = 0;
@@ -69,10 +79,46 @@ const ItalicProbe = struct {
                 probe.closer_last = null;
             }
         }
+        if (drainLastByte(data, splat)) |byte| probe.byte_last = byte;
         return len;
     }
 
+    /// The italic `italic` opens next: the last byte written is right before its opener.
+    fn opened(probe: *ItalicProbe, italic: u32) void {
+        if (italic >= italic_count_max) return;
+        const byte = probe.byte_last orelse return;
+        if (byteInWord(byte)) probe.stars.set(italic);
+    }
+
+    /// The italic `italic` closed: the next byte the probe sees follows its closer.
+    fn closed(probe: *ItalicProbe, italic: u32) void {
+        if (italic >= italic_count_max) return;
+        probe.closer_last = italic;
+    }
+
+    /// Whether the italic is `*`: a word is right outside it. Past the limit, it is `_`.
+    fn star(probe: *const ItalicProbe, italic: u32) bool {
+        if (italic >= italic_count_max) return false;
+        return probe.stars.isSet(italic);
+    }
+
+    fn drainLastByte(data: []const []const u8, splat: usize) ?u8 {
+        std.debug.assert(data.len > 0);
+        const last = data[data.len - 1];
+        if (splat > 0) {
+            if (last.len > 0) return last[last.len - 1];
+        }
+        var index = data.len - 1;
+        while (index > 0) {
+            index -= 1;
+            const bytes = data[index];
+            if (bytes.len > 0) return bytes[bytes.len - 1];
+        }
+        return null;
+    }
+
     fn drainFirstByte(data: []const []const u8, splat: usize) ?u8 {
+        std.debug.assert(data.len > 0);
         for (data[0 .. data.len - 1]) |bytes| {
             if (bytes.len > 0) return bytes[0];
         }
@@ -157,9 +203,6 @@ const Output = struct {
     /// it goes on, so `**ab**` shows, not `**a****b**`, which reads back as one bold `a****b`.
     closers_pending: [mark_count]Closer = undefined,
     closers_pending_count: u8 = 0,
-    /// The last thing written is a letter, a digit or a byte past ASCII, which CommonMark
-    /// reads as part of a word.
-    word_before: bool = false,
     /// How italics are written: noted in the first pass, then written as noted.
     italics: Italics,
     /// Italics opened so far, the open one's index among them if one is open.
@@ -234,7 +277,6 @@ const Output = struct {
                 try output.textWord(word);
             }
             output.wroteText();
-            output.word_before = byteInWord(word[word.len - 1]);
             // A word followed by whitespace owes a space.
             output.space_pending = words.index < run.len;
         }
@@ -286,7 +328,6 @@ const Output = struct {
         // Inside a link, `<` gets its `\` here, like typed text.
         try output.textWord(replacement);
         output.wroteText();
-        output.word_before = byteInWord(replacement[replacement.len - 1]);
     }
 
     /// The next text starts its line, with only the line's prefix before it: no text and no
@@ -462,7 +503,6 @@ const Output = struct {
         try output.writeClosers();
         try output.closeMarkInner(index);
         if (mark != .link) return output.writeMarker(mark, .closing);
-        output.word_before = false;
         try output.writer.writeAll("](<");
         try output.closeMarkLinkTarget();
         try output.writer.writeAll(">)");
@@ -707,8 +747,6 @@ const Output = struct {
     /// Writes the line breaks or space owed before the next text, with each new line's prefix.
     fn flushSpacing(output: *Output) std.Io.Writer.Error!void {
         defer output.space_pending = false;
-        if (output.space_pending) output.word_before = false;
-        if (output.breaks_pending != .none) output.word_before = false;
         if (output.at_start) {
             output.at_start = false;
             output.breaks_pending = .none;
@@ -767,19 +805,15 @@ const Output = struct {
         const italic = output.italic_count - 1;
         switch (output.italics) {
             .probe => |probe| {
+                // The opener notes the byte before it; the closer, the byte after it.
+                if (side == .opening) probe.opened(italic);
                 try output.writer.writeByte('_');
-                if (italic < italic_count_max) {
-                    // After the closer is written, the next byte the probe sees follows it.
-                    switch (side) {
-                        .opening => if (output.word_before) probe.stars.set(italic),
-                        .closing => probe.closer_last = italic,
-                    }
-                }
+                // The probe has no buffer, so `drain` saw that byte and no closer waits.
+                std.debug.assert(probe.closer_last == null);
+                if (side == .closing) probe.closed(italic);
             },
-            .written => |stars| {
-                var star = false;
-                if (italic < italic_count_max) star = stars.isSet(italic);
-                try output.writer.writeByte(if (star) '*' else '_');
+            .noted => |probe| {
+                try output.writer.writeByte(if (probe.star(italic)) '*' else '_');
             },
         }
     }
@@ -793,7 +827,6 @@ const Output = struct {
     ) std.Io.Writer.Error!void {
         // A link's closer carries its target, so `closeMark` writes it.
         if (mark == .link) std.debug.assert(side == .opening);
-        defer output.word_before = false;
         if (mark == .italic) return output.writeMarkerItalic(side);
         if (mark != .code) return output.writer.writeAll(mark.marker());
         std.debug.assert(output.code_ticks >= 1);
@@ -1042,6 +1075,8 @@ test "writeHtml marks an italic by what it writes after it, whatever the tags sa
 }
 
 test "writeHtml reads nested italic tags in one pass" {
+    // An italic tag inside an italic writes nothing, so each italic is noted once, in one pass
+    // over the message, not one per italic; 4,000 italics are under `italic_count_max`.
     const item = "<i><i>a</i>b";
     const item_count = 4000;
     var html_buffer: [item.len * item_count]u8 = undefined;
@@ -1051,6 +1086,23 @@ test "writeHtml reads nested italic tags in one pass" {
     defer out.deinit();
     try writeHtml(&out.writer, &html_buffer);
     try std.testing.expectEqual(item_count, std.mem.count(u8, out.written(), "*a*b"));
+}
+
+test "writeHtml writes an italic right after an emoji's text as *" {
+    const emoji = "<img itemtype=\"http://schema.skype.com/Emoji\" alt=\"x\">";
+    try expectMarkdown(emoji ++ "<i>a</i> b", "x*a* b");
+}
+
+test "writeHtml notes italics up to its limit, then writes the rest as _" {
+    const item = "<i>a</i>b ";
+    var html_buffer: [item.len * (italic_count_max + 1)]u8 = undefined;
+    var html_writer = std.Io.Writer.fixed(&html_buffer);
+    try html_writer.splatBytesAll(item, italic_count_max + 1);
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try writeHtml(&out.writer, &html_buffer);
+    try std.testing.expectEqual(italic_count_max, std.mem.count(u8, out.written(), "*a*b"));
+    try std.testing.expect(std.mem.endsWith(u8, out.written(), "_a_b"));
 }
 
 test "writeHtml reads a long line of links around italics in one pass" {

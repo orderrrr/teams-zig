@@ -321,33 +321,31 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ Supported: `**bold**` or `__bold__`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ ```` ``` ```` or `~~~` code blocks (a line that starts with three or more of them opens
+    \\ ```` ``` ```` or `~~~` code blocks (a line that starts with three or more of them opens one,
 ++
-    \\ one, unless a backtick run has another backtick later on its line: then it is no fence
+    \\ unless a backtick run has another backtick later on its line: then it is no fence and its
 ++
-    \\ and its backticks are read in the line; a line with at least as many closes it; one word
+    \\ backticks are read in the line; a line with at least as many closes it; one word after the
 ++
-    \\ after the opening run names the language and is dropped, longer text is the first code
+    \\ opening run names the language and is dropped, longer text is the first code line; an
 ++
-    \\ line; an unclosed one runs to the end), lines indented four spaces as code (after a blank
+    \\ unclosed one runs to the end), lines indented four spaces as code (after a blank line if they
 ++
-    \\ line if they follow text),
+    \\ follow text), `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is
 ++
-    \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
+    \\ dropped), `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is
 ++
-    \\ `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is needed)
+    \\ needed) or a line of `=` or `-` under text, a line of three `-`, `*` or `_` as a rule, `- `,
 ++
-    \\ or a line of `=` or `-` under text, a line of three `-`, `*` or `_` as a rule,
+    \\ `* ` or `+ ` lists and `1. ` or `1) ` numbered lists (another marker starts another list; a
 ++
-    \\ `- `, `* ` or `+ ` lists and `1. ` or `1) ` numbered lists (another marker starts another
+    \\ numbered list keeps its first number; a line indented to the item's text goes on it), and `>
 ++
-    \\ list; a numbered list keeps its first number; a line indented to the item's text goes on
+    \\ ` or `>` quotes. A `\\` before punctuation shows that character as typed. A new line is a
 ++
-    \\ it), and `> ` or `>` quotes. A `\\` before punctuation shows that character as typed.
+    \\ line break; a blank line is kept, and several count as one; between list items a blank line
 ++
-    \\ A new line is a line break; a blank line is kept, and several count as one; between
-++
-    \\ list items a blank line spaces the items out instead.
+    \\ spaces the items out instead.
 ++
     \\ The tool formats nothing else; it shows as typed.
 ++
@@ -887,33 +885,31 @@ const tools_list_expected =
 ++
     \\ Supported: `**bold**` or `__bold__`, `_italic_` or `*italic*`, `~~strike~~`, `` `code` ``,
 ++
-    \\ ```` ``` ```` or `~~~` code blocks (a line that starts with three or more of them opens
+    \\ ```` ``` ```` or `~~~` code blocks (a line that starts with three or more of them opens one,
 ++
-    \\ one, unless a backtick run has another backtick later on its line: then it is no fence
+    \\ unless a backtick run has another backtick later on its line: then it is no fence and its
 ++
-    \\ and its backticks are read in the line; a line with at least as many closes it; one word
+    \\ backticks are read in the line; a line with at least as many closes it; one word after the
 ++
-    \\ after the opening run names the language and is dropped, longer text is the first code
+    \\ opening run names the language and is dropped, longer text is the first code line; an
 ++
-    \\ line; an unclosed one runs to the end), lines indented four spaces as code (after a blank
+    \\ unclosed one runs to the end), lines indented four spaces as code (after a blank line if they
 ++
-    \\ line if they follow text),
+    \\ follow text), `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is
 ++
-    \\ `[text](https://…)`, `[text](<https://…>)` or `http` links (a link title is dropped),
+    \\ dropped), `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is
 ++
-    \\ `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is needed)
+    \\ needed) or a line of `=` or `-` under text, a line of three `-`, `*` or `_` as a rule, `- `,
 ++
-    \\ or a line of `=` or `-` under text, a line of three `-`, `*` or `_` as a rule,
+    \\ `* ` or `+ ` lists and `1. ` or `1) ` numbered lists (another marker starts another list; a
 ++
-    \\ `- `, `* ` or `+ ` lists and `1. ` or `1) ` numbered lists (another marker starts another
+    \\ numbered list keeps its first number; a line indented to the item's text goes on it), and `>
 ++
-    \\ list; a numbered list keeps its first number; a line indented to the item's text goes on
+    \\ ` or `>` quotes. A `\\` before punctuation shows that character as typed. A new line is a
 ++
-    \\ it), and `> ` or `>` quotes. A `\\` before punctuation shows that character as typed.
+    \\ line break; a blank line is kept, and several count as one; between list items a blank line
 ++
-    \\ A new line is a line break; a blank line is kept, and several count as one; between
-++
-    \\ list items a blank line spaces the items out instead.
+    \\ spaces the items out instead.
 ++
     \\ The tool formats nothing else; it shows as typed.
 ++
