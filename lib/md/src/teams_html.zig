@@ -463,6 +463,13 @@ const Inline = struct {
         const marker = markerAt(state.line, state.index) orelse return false;
         if (try state.nextMarkerClose(marker)) return true;
         if (try state.nextMarkerOpen(marker)) return true;
+        // A `**` or `__` that is no bold may hold an italic's end or start, as in `_foo__`; not
+        // when its run could both open and close, as in `*foo**bar*` (CommonMark's rule of 3).
+        if (marker.mark == .bold and !state.nextMarkerOpensAndCloses()) {
+            const single: MarkerAt = .{ .mark = .italic, .len = 1 };
+            if (try state.nextMarkerClose(single)) return true;
+            if (try state.nextMarkerOpen(single)) return true;
+        }
         try writeEscaped(state.writer, state.rest()[0..marker.len]);
         state.index += marker.len;
         return true;
@@ -474,11 +481,17 @@ const Inline = struct {
         const innermost = state.marks_open[state.marks_open_count - 1];
         if (innermost.mark != marker.mark) return false;
         if (innermost.byte != state.line[state.index]) return false;
-        if (!markerCanClose(state.line, state.index, marker)) return false;
+        if (!markerCanClose(state.line, state.index)) return false;
         try state.writer.print("</{s}>", .{marker.mark.tagName()});
         state.marks_open_count -= 1;
         state.index += marker.len;
         return true;
+    }
+
+    /// Whether the marker's run could both open and close a mark: text on both sides of it.
+    fn nextMarkerOpensAndCloses(state: *const Inline) bool {
+        if (!state.nextMarkerOpenAllowed()) return false;
+        return markerCanClose(state.line, state.index);
     }
 
     /// Opens a mark, if it isn't open already and a partner follows on the line.
@@ -486,7 +499,7 @@ const Inline = struct {
         for (state.marks_open[0..state.marks_open_count]) |open| {
             if (open.mark == marker.mark) return false;
         }
-        if (!state.nextMarkerOpenAllowed(marker)) return false;
+        if (!state.nextMarkerOpenAllowed()) return false;
         if (!state.nextMarkerOpenCloserAfter(marker)) return false;
         std.debug.assert(state.marks_open_count < mark_count);
         state.marks_open[state.marks_open_count] = .{
@@ -499,16 +512,15 @@ const Inline = struct {
         return true;
     }
 
-    /// The marker at `index` opens if text follows it; `_` also needs no letter or digit before
-    /// it, so `snake_case_name` stays as typed.
-    fn nextMarkerOpenAllowed(state: *const Inline, marker: MarkerAt) bool {
-        std.debug.assert(state.index < state.line.len);
-        const after = state.index + marker.len;
-        if (after == state.line.len) return false;
-        if (std.ascii.isWhitespace(state.line[after])) return false;
+    /// The marker at `index` opens if text follows its run of marker bytes; `_` also needs no
+    /// letter or digit before the run, so `snake_case_name` stays as typed.
+    fn nextMarkerOpenAllowed(state: *const Inline) bool {
+        const run = markerRun(state.line, state.index);
+        if (run.end == state.line.len) return false;
+        if (std.ascii.isWhitespace(state.line[run.end])) return false;
         if (state.line[state.index] != '_') return true;
-        if (state.index == 0) return true;
-        return !std.ascii.isAlphanumeric(state.line[state.index - 1]);
+        if (run.start == 0) return true;
+        return !std.ascii.isAlphanumeric(state.line[run.start - 1]);
     }
 
     /// Whether a partner for the marker at `index`, the same bytes and able to close, follows on
@@ -521,7 +533,7 @@ const Inline = struct {
             const found = markerAt(state.line, candidate) orelse continue;
             if (found.mark != marker.mark) continue;
             if (state.line[candidate] != state.line[state.index]) continue;
-            if (markerCanClose(state.line, candidate, found)) return true;
+            if (markerCanClose(state.line, candidate)) return true;
         }
         return false;
     }
@@ -556,15 +568,29 @@ fn markerAt(line: []const u8, index: u32) ?MarkerAt {
     return null;
 }
 
-/// A marker closes if text precedes it; `_` also needs no letter or digit after it.
-fn markerCanClose(line: []const u8, index: u32, marker: MarkerAt) bool {
-    std.debug.assert(index < line.len);
-    if (index == 0) return false;
-    if (std.ascii.isWhitespace(line[index - 1])) return false;
+/// The marker at `line[index]` closes if text precedes its run of marker bytes; `_` also needs
+/// no letter or digit after the run.
+fn markerCanClose(line: []const u8, index: u32) bool {
+    const run = markerRun(line, index);
+    if (run.start == 0) return false;
+    if (std.ascii.isWhitespace(line[run.start - 1])) return false;
     if (line[index] != '_') return true;
-    const after = index + marker.len;
-    if (after == line.len) return true;
-    return !std.ascii.isAlphanumeric(line[after]);
+    if (run.end == line.len) return true;
+    return !std.ascii.isAlphanumeric(line[run.end]);
+}
+
+/// The run of the byte at `line[index]` around it: as in CommonMark, what flanks a whole run of
+/// `*`, `_` or `~` decides whether a marker in it opens or closes, so `____` alone is text.
+fn markerRun(line: []const u8, index: u32) struct { start: u32, end: u32 } {
+    std.debug.assert(index < line.len);
+    std.debug.assert(line.len <= std.math.maxInt(u32));
+    const byte = line[index];
+    var start = index;
+    while (start > 0 and line[start - 1] == byte) start -= 1;
+    const end: u32 = @intCast(std.mem.indexOfNonePos(u8, line, index, &.{byte}) orelse line.len);
+    std.debug.assert(start <= index);
+    std.debug.assert(end > index);
+    return .{ .start = start, .end = end };
 }
 
 /// The most links found on a line; past it, the rest of the line is text. `send` takes at most
@@ -976,6 +1002,18 @@ test "writeInline reads __ as bold, with the _ rules (spec 0.31.2 examples)" {
         .{ "__foo__", "<b>foo</b>" }, // 462
     };
     for (cases) |case| try expectInline(case[0], case[1]);
+    // A whole run of `_` or `*` is one delimiter run: what flanks the run decides.
+    const runs = [_]struct { []const u8, []const u8 }{
+        .{ "____ is not an empty strong emphasis", "____ is not an empty strong emphasis" }, // 435
+        .{ "foo _____", "foo _____" }, // 451
+        .{ "_foo__", "<i>foo</i>_" }, // 455
+        .{ "*foo**bar*", "<i>foo**bar</i>" }, // 412
+    };
+    for (runs) |case| try expectInline(case[0], case[1]);
+    try expectInline("Name: ____ Date: ____", "Name: ____ Date: ____");
+    try expectInline("_foo__ bar", "<i>foo</i>_ bar");
+    try expectInline("___foo___", "<b><i>foo</i></b>");
+    try expectInline("***foo***", "<b><i>foo</i></b>");
     // Bold that `**` opened closes only at `**`.
     try expectInline("**a__ b**", "<b>a__ b</b>");
     try expectInline("snake__case__name", "snake__case__name");
