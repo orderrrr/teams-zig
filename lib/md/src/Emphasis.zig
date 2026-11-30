@@ -4,8 +4,6 @@
 
 const std = @import("std");
 
-const Emphasis = @This();
-
 /// The most runs read on a line; past it, a run is text. It bounds the stack; a line of `send`'s
 /// 16 KiB rarely holds a hundred.
 pub const run_count_max = 1024;
@@ -78,6 +76,20 @@ pub const Span = struct {
     end: u32,
 };
 
+/// What a run can do, by the bytes on each side of it.
+const Flank = struct {
+    can_open: bool,
+    can_close: bool,
+};
+
+/// A search for the opener of the run `closer`, stopping at `bottom`.
+const OpenerSearch = struct {
+    closer: u32,
+    bottom: ?u32,
+};
+
+const Emphasis = @This();
+
 /// Adds the run `line[run.start..run.end]` to `chain` if it can open or close; past
 /// `run_count_max` it stays text. `line` is the whole line, as the bytes on each side of the
 /// run decide what it can do.
@@ -117,11 +129,6 @@ pub fn add(emphasis: *Emphasis, chain: *Chain, line: []const u8, run: Span) void
     }
     chain.last = index;
 }
-
-const Flank = struct {
-    can_open: bool,
-    can_close: bool,
-};
 
 /// What the run `line[run.start..run.end]` can do, by CommonMark's flanking rules: the bytes on
 /// each side, with the line's ends as spaces. `_` inside a word neither opens nor closes. A
@@ -216,12 +223,6 @@ fn processSpent(run: *const Run) bool {
     return run.len_left == 0;
 }
 
-/// A search for the opener of the run `closer`, stopping at `bottom`.
-const OpenerSearch = struct {
-    closer: u32,
-    bottom: ?u32,
-};
-
 /// The nearest run before `closer`, above `bottom`, that it may close.
 fn processOpenerFind(emphasis: *const Emphasis, search: OpenerSearch) ?u32 {
     std.debug.assert(search.closer < emphasis.run_count);
@@ -265,39 +266,39 @@ fn processOpenerFindAllowed(opener: *const Run, closer: *const Run) bool {
 /// between them are text from now on.
 fn processPair(emphasis: *Emphasis, runs: struct { opener: u32, closer: u32 }) void {
     std.debug.assert(emphasis.pair_count < pair_count_max);
-    const open = &emphasis.runs[runs.opener];
-    const close = &emphasis.runs[runs.closer];
-    std.debug.assert(open.start < close.start);
-    std.debug.assert(open.byte == close.byte);
-    const kind = processPairKind(open, close);
+    const opener_run = &emphasis.runs[runs.opener];
+    const closer_run = &emphasis.runs[runs.closer];
+    std.debug.assert(opener_run.start < closer_run.start);
+    std.debug.assert(opener_run.byte == closer_run.byte);
+    const kind = processPairKind(opener_run, closer_run);
     const used: u32 = if (kind == .italic) 1 else 2;
-    std.debug.assert(open.len_left >= used);
-    std.debug.assert(close.len_left >= used);
+    std.debug.assert(opener_run.len_left >= used);
+    std.debug.assert(closer_run.len_left >= used);
 
     const index = emphasis.pair_count;
     emphasis.pair_count += 1;
     // Opened later means further out, so it goes first.
-    emphasis.pairs[index] = .{ .kind = kind, .opens_next = open.opens_first };
-    open.opens_first = index;
+    emphasis.pairs[index] = .{ .kind = kind, .opens_next = opener_run.opens_first };
+    opener_run.opens_first = index;
     // Closed later means further out, so it goes last.
-    if (close.closes_last) |last| {
+    if (closer_run.closes_last) |last| {
         emphasis.pairs[last].closes_next = index;
     } else {
-        close.closes_first = index;
+        closer_run.closes_first = index;
     }
-    close.closes_last = index;
+    closer_run.closes_last = index;
 
-    open.len_left -= used;
-    close.len_left -= used;
-    open.after = runs.closer;
-    close.before = runs.opener;
-    if (processSpent(open)) emphasis.remove(runs.opener);
+    opener_run.len_left -= used;
+    closer_run.len_left -= used;
+    opener_run.after = runs.closer;
+    closer_run.before = runs.opener;
+    if (processSpent(opener_run)) emphasis.remove(runs.opener);
 }
 
-fn processPairKind(open: *const Run, close: *const Run) Kind {
-    if (open.byte == '~') return .strike;
-    if (open.len_left < 2) return .italic;
-    if (close.len_left < 2) return .italic;
+fn processPairKind(opener: *const Run, closer: *const Run) Kind {
+    if (opener.byte == '~') return .strike;
+    if (opener.len_left < 2) return .italic;
+    if (closer.len_left < 2) return .italic;
     return .bold;
 }
 

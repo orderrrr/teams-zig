@@ -52,25 +52,6 @@ fn tagMark(tag: *const html.Tag) ?Mark {
     return null;
 }
 
-/// Whether `after`, the HTML after a tag that closes `mark`, opens the same mark at once, as
-/// in `<b>a</b><b>b</b>`. Then the mark stays open, and the two read back as one: `**a****b**`
-/// would read back through `send` as one bold `a****b`. Code spans side by side already read
-/// back as two, and two links have two targets.
-fn tagMarkReopens(mark: Mark, after: []const u8) bool {
-    switch (mark) {
-        .bold, .italic, .strike => {},
-        .code, .link => return false,
-    }
-    var reader: html.Reader = .{ .rest = after };
-    const token = reader.next() orelse return false;
-    const next_tag = switch (token) {
-        .tag => |next_tag| next_tag,
-        .text, .entity => return false,
-    };
-    if (next_tag.closing) return false;
-    return tagMark(&next_tag) == mark;
-}
-
 const mark_tags = [_]struct { []const u8, Mark }{
     .{ "b", .bold },
     .{ "strong", .bold },
@@ -104,6 +85,11 @@ const Output = struct {
     /// The open marks whose opener is written. The others wait for text, so markup around
     /// nothing writes nothing and spaces at its edges stay outside it.
     marks_written: std.EnumSet(Mark) = .empty,
+    /// Bold, italic and strike closed with their opener written, innermost first, whose closers
+    /// wait for what comes next: if the same mark opens again first, as in `<b>a</b><b>b</b>`,
+    /// it goes on, so `**ab**` shows, not `**a****b**`, which reads back as one bold `a****b`.
+    marks_closing: [mark_count]MarkClosing = undefined,
+    marks_closing_count: u8 = 0,
     /// The open link's target, still entity-encoded, borrowed from the content.
     link_href: []const u8 = "",
     /// How many backticks fence the open code: one more than its longest run, so none inside
@@ -143,6 +129,13 @@ const Output = struct {
     };
 
     const mark_count = std.enums.values(Mark).len;
+
+    /// A closer waiting in `marks_closing`, and whether a space from inside the mark was owed
+    /// when it closed: the mark may go on over that space, but not over one after it.
+    const MarkClosing = struct {
+        mark: Mark,
+        space_pending: bool,
+    };
 
     /// HTML text: runs of whitespace collapse to one space, and `\r` goes with them. A word that
     /// starts a line and would read as a Markdown block marker gets a `\` (see `textEscapeIndex`).
@@ -245,10 +238,7 @@ const Output = struct {
             return;
         }
         if (tagMark(html_tag)) |mark| {
-            if (html_tag.closing) {
-                if (tagMarkReopens(mark, after)) return;
-                return output.closeMark(mark);
-            }
+            if (html_tag.closing) return output.closeMark(mark);
             // No code span may overlap a link: code open around it would hide the link's real
             // `](href)`, or close inside it with a raw backtick.
             // A second link closes the first, as in a browser, which gives the text after it to
@@ -327,6 +317,7 @@ const Output = struct {
         }
         // `tag` closes code before a link opens, so no code span overlaps a link.
         if (mark == .link) std.debug.assert(output.markIndex(.code) == null);
+        if (output.tagMarkOpenGoesOn(mark)) return;
         std.debug.assert(output.marks_open_count < mark_count);
         output.marks_open[output.marks_open_count] = mark;
         output.marks_open_count += 1;
@@ -337,18 +328,54 @@ const Output = struct {
         }
     }
 
+    /// Whether `mark` goes on instead of opening: its closer is the outermost waiting, no mark
+    /// opened since, so the markers can't cross, and no space or line break came between the
+    /// two marks.
+    fn tagMarkOpenGoesOn(output: *Output, mark: Mark) bool {
+        if (output.marks_closing_count == 0) return false;
+        const closing = output.marks_closing[output.marks_closing_count - 1];
+        if (closing.mark != mark) return false;
+        if (output.space_pending) {
+            if (!closing.space_pending) return false;
+        }
+        if (output.breaks_pending != .none) return false;
+        for (output.marks_open[0..output.marks_open_count]) |open| {
+            if (!output.marks_written.contains(open)) return false;
+        }
+        output.marks_closing_count -= 1;
+        std.debug.assert(output.marks_open_count < mark_count);
+        output.marks_open[output.marks_open_count] = mark;
+        output.marks_open_count += 1;
+        output.marks_written.insert(mark);
+        return true;
+    }
+
     fn closeMark(output: *Output, mark: Mark) std.Io.Writer.Error!void {
         const index = output.markIndex(mark) orelse {
             // Only open marks are ever written.
             std.debug.assert(!output.marks_written.contains(mark));
             return;
         };
+        const innermost = index == output.marks_open_count - 1;
         const open = output.marks_open[0..output.marks_open_count];
         std.mem.copyForwards(Mark, open[index..], open[index + 1 ..]);
         output.marks_open_count -= 1;
 
         if (!output.marks_written.contains(mark)) return;
         output.marks_written.remove(mark);
+        switch (mark) {
+            .bold, .italic, .strike => if (innermost) {
+                std.debug.assert(output.marks_closing_count < mark_count);
+                output.marks_closing[output.marks_closing_count] = .{
+                    .mark = mark,
+                    .space_pending = output.space_pending,
+                };
+                output.marks_closing_count += 1;
+                return;
+            },
+            .code, .link => {},
+        }
+        try output.flushClosers();
         if (mark != .link) return output.writeMarker(mark, .closing);
         try output.writer.writeAll("](<");
         try output.closeMarkLinkTarget();
@@ -378,6 +405,7 @@ const Output = struct {
     /// Ends the current line if it holds text. Written marks close here, newest first, and
     /// reopen with the next text, since Markdown markup doesn't span lines. A link stays open.
     fn endLine(output: *Output) std.Io.Writer.Error!void {
+        try output.flushClosers();
         if (!output.line_has_text) return;
         var index = output.marks_open_count;
         while (index > 0) {
@@ -559,6 +587,7 @@ const Output = struct {
             const mark = output.marks_open[output.marks_open_count - 1];
             try output.closeMark(mark);
         }
+        try output.flushClosers();
         std.debug.assert(output.marks_written.count() == 0);
     }
 
@@ -603,14 +632,24 @@ const Output = struct {
         if (output.line_has_text) try output.writer.writeByte(' ');
     }
 
-    /// Writes what's owed before the next text: line breaks or a space, then pending openers.
+    /// Writes what's owed before the next text: waiting closers, line breaks or a space, then
+    /// pending openers.
     fn flush(output: *Output) std.Io.Writer.Error!void {
+        try output.flushClosers();
         try output.flushSpacing();
         for (output.marks_open[0..output.marks_open_count]) |mark| {
             if (output.marks_written.contains(mark)) continue;
             try output.writeMarker(mark, .opening);
             output.marks_written.insert(mark);
         }
+    }
+
+    /// Writes the closers waiting in `marks_closing`, innermost first.
+    fn flushClosers(output: *Output) std.Io.Writer.Error!void {
+        for (output.marks_closing[0..output.marks_closing_count]) |closing| {
+            try output.writeMarker(closing.mark, .closing);
+        }
+        output.marks_closing_count = 0;
     }
 
     /// Code with a backtick inside gets a space inside each end of its run, which Markdown drops,
@@ -791,6 +830,17 @@ test "writeHtml joins two of the same mark side by side, so they read back as on
     try expectMarkdown("<i>a</i><em>b</em>", "_ab_");
     try expectMarkdown("<s>a</s><del>b</del>", "~~ab~~");
     try expectMarkdown("<b>a</b><strong>b</strong><b>c</b>", "**abc**");
+    // Nested marks join too, and so do marks with only tags between them.
+    try expectMarkdown("<b><i>a</i></b><b><i>b</i></b>", "**_ab_**");
+    try expectMarkdown("<i><b>a</b></i><i><b>b</b></i>", "_**ab**_");
+    try expectMarkdown("<b><s>x</s></b><b><s>y</s></b>", "**~~xy~~**");
+    try expectMarkdown("<b>a</b><u><b>b</b></u>", "**ab**");
+    try expectMarkdown("<b>a</b><span></span><b>b</b>", "**ab**");
+    try expectMarkdown("<b><i>a</i></b><b>b</b>", "**_a_b**");
+    // A mark opened between them keeps them apart, so markers don't cross.
+    try expectMarkdown("<b>a</b><i><b>b</b></i>", "**a**_**b**_");
+    // A space inside the first mark stays inside: `<i>a </i><i>b</i>` is one italic.
+    try expectMarkdown("<i>a </i><i>b</i>", "_a b_");
     // Only side by side: a space between keeps them apart.
     try expectMarkdown("<b>a</b> <b>b</b>", "**a** **b**");
     // Code spans side by side already read back as two.
