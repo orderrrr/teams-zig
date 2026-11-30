@@ -450,6 +450,10 @@ const Inline = struct {
         if (link.kept) {
             try state.writer.writeAll("<a href=\"");
             try writeHref(state.writer, link.url(state.line), .link);
+            if (link.title) |title| {
+                try state.writer.writeAll("\" title=\"");
+                try writeDecoded(state.writer, state.line[title.start..title.end]);
+            }
             try state.writer.writeAll("\">");
             try text_state.writeAll();
             try state.writer.writeAll("</a>");
@@ -534,6 +538,8 @@ const Link = struct {
     end: u32,
     url_start: u32,
     url_end: u32,
+    /// Its title's text, in `line`.
+    title: ?TextSpan,
     kept: bool,
 
     fn url(link: *const Link, line: []const u8) []const u8 {
@@ -552,7 +558,7 @@ const Link = struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Link) == 24);
+    std.debug.assert(@sizeOf(Link) == 36);
 }
 
 /// Finds the links on `line` as CommonMark's "look for link or image" step does, into
@@ -678,6 +684,10 @@ fn linksFindAt(line: []const u8, brackets: LinkBrackets) ?Link {
         .end = end,
         .url_start = url_start,
         .url_end = url_end,
+        .title = if (target.title) |title| .{
+            .start = target_start + title.start,
+            .end = target_start + title.end,
+        } else null,
         // `LinksFind.close` decides it by the link policy.
         .kept = false,
     };
@@ -763,7 +773,15 @@ fn autolinkEmail(inside: []const u8) bool {
 const LinkTarget = struct {
     url_start: u32,
     url_end: u32,
+    /// The title's text, inside its quotes or parentheses.
+    title: ?TextSpan,
     len_written: u32,
+};
+
+/// Bytes `start` to `end` of a line.
+const TextSpan = struct {
+    start: u32,
+    end: u32,
 };
 
 /// The address and optional title at the start of `text`, just after the link's `(`, as
@@ -779,16 +797,23 @@ fn linksFindTarget(text: []const u8) ?LinkTarget {
         linksFindTargetBare(text, url_start) orelse return null;
 
     var index = linksFindTargetSpaces(text, url.end);
+    var title: ?TextSpan = null;
     // A title needs space before it.
     if (index > url.end) {
         if (index < text.len) {
             if (linksFindTargetTitleEnd(text, index)) |title_end| {
+                title = .{ .start = index + 1, .end = title_end - 1 };
                 index = linksFindTargetSpaces(text, title_end);
             }
         }
     }
     if (!std.mem.startsWith(u8, text[index..], ")")) return null;
-    return .{ .url_start = url.url_start, .url_end = url.url_end, .len_written = index + 1 };
+    return .{
+        .url_start = url.url_start,
+        .url_end = url.url_end,
+        .title = title,
+        .len_written = index + 1,
+    };
 }
 
 /// Where an address is in `text` (`url_start` to `url_end`), and where what follows it starts
@@ -899,6 +924,30 @@ fn writeHref(writer: *std.Io.Writer, url: []const u8, form: HrefForm) std.Io.Wri
             }
         }
         try writeHrefByte(writer, byte);
+        index += 1;
+    }
+}
+
+/// Writes a title as text: `\` escapes and references decode, and the result is escaped.
+fn writeDecoded(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
+    var index: u32 = 0;
+    var buffer: [4]u8 = undefined;
+    while (index < text.len) {
+        const byte = text[index];
+        if (byte == '\\') {
+            const len = escapeLen(text[index..]);
+            try writeEscaped(writer, text[index + len - 1 ..][0..1]);
+            index += len;
+            continue;
+        }
+        if (byte == '&') {
+            if (entities.referenceAt(text[index..], &buffer)) |reference| {
+                try writeEscaped(writer, reference.text);
+                index += reference.len;
+                continue;
+            }
+        }
+        try writeEscaped(writer, text[index..][0..1]);
         index += 1;
     }
 }
@@ -1218,12 +1267,13 @@ test "writeInline link escapes: odd escapes, an unescaped [ and both target form
 }
 
 test "writeInline parses links as CommonMark does (spec 0.31.2 examples, web addresses)" {
-    // Each case is the spec example of that number, with its address made a web one; titles
-    // are read and dropped; link text keeps its inline markup.
+    // Each case is the spec example of that number, with its address made a web one; a title
+    // is the `title` attribute; link text keeps its inline markup.
     const url = "https://z.example/uri";
     const anchor_open = "<a href=\"" ++ url ++ "\">";
+    const titled = "<a href=\"" ++ url ++ "\" title=\"";
     const cases = [_]struct { []const u8, []const u8 }{
-        .{ "[link](" ++ url ++ " \"title\")", anchor_open ++ "link</a>" }, // 482
+        .{ "[link](" ++ url ++ " \"title\")", titled ++ "title\">link</a>" }, // 482
         .{ "[link](" ++ url ++ ")", anchor_open ++ "link</a>" }, // 483
         .{ "[link](https://z.example/my uri)", "[link](https://z.example/my uri)" }, // 488
         // 489
@@ -1262,8 +1312,11 @@ test "writeInline parses links as CommonMark does (spec 0.31.2 examples, web add
             "[link](https://z.example/foo\\bar)",
             "<a href=\"https://z.example/foo%5Cbar\">link</a>",
         },
-        .{ "[link](" ++ url ++ " 'title \"and\" title')", anchor_open ++ "link</a>" }, // 509
-        .{ "[link](   " ++ url ++ "  \"title\"  )", anchor_open ++ "link</a>" }, // 510
+        .{
+            "[link](" ++ url ++ " 'title \"and\" title')",
+            titled ++ "title &quot;and&quot; title\">link</a>",
+        }, // 509
+        .{ "[link](   " ++ url ++ "  \"title\"  )", titled ++ "title\">link</a>" }, // 510
         .{ "[link] (" ++ url ++ ")", "[link] (" ++ url ++ ")" }, // 511
         .{ "[link [foo [bar]]](" ++ url ++ ")", anchor_open ++ "link [foo [bar]]</a>" }, // 512
         .{ "[link] bar](" ++ url ++ ")", "[link] bar](" ++ url ++ ")" }, // 513

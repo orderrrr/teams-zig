@@ -333,7 +333,7 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ follow text), `[text](https://…)`, `[text](<https://…>)`, `http` or `mailto:` links
 ++
-    \\ (a link title is dropped), `<https://…>` and `<name@example.com>` as links to themselves,
+    \\ (a link title is kept), `<https://…>` and `<name@example.com>` as links to themselves,
 ++
     \\ `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is
 ++
@@ -901,7 +901,7 @@ const tools_list_expected =
 ++
     \\ follow text), `[text](https://…)`, `[text](<https://…>)`, `http` or `mailto:` links
 ++
-    \\ (a link title is dropped), `<https://…>` and `<name@example.com>` as links to themselves,
+    \\ (a link title is kept), `<https://…>` and `<name@example.com>` as links to themselves,
 ++
     \\ `![alt](https://…)` as `!` and a link, `# ` to `###### ` headings (the space is
 ++
