@@ -209,6 +209,9 @@ const Output = struct {
 
     /// The open link's target, still entity-encoded, borrowed from the content.
     link_href: []const u8 = "",
+    /// The open link's title, still entity-encoded, borrowed from the content; null if it has
+    /// none.
+    link_title: ?[]const u8 = null,
     /// How many backticks fence the open code: one more than its longest run, so none inside
     /// ends it early.
     code_ticks: u8 = 1,
@@ -449,7 +452,10 @@ const Output = struct {
         output.marks_open_count += 1;
         if (goes_on) return;
         switch (mark) {
-            .link => output.link_href = html_tag.attribute("href") orelse "",
+            .link => {
+                output.link_href = html_tag.attribute("href") orelse "";
+                output.link_title = html_tag.attribute("title");
+            },
             .code => output.code_ticks = tagMarkOpenCodeTicks(after),
             .bold, .italic, .strike => {},
         }
@@ -505,7 +511,17 @@ const Output = struct {
         if (mark != .link) return output.writeMarker(mark, .closing);
         try output.writer.writeAll("](<");
         try output.closeMarkLinkTarget();
-        try output.writer.writeAll(">)");
+        try output.writer.writeAll(">");
+        if (output.link_title) |title| {
+            try output.writer.writeAll(" \"");
+            var reader: html.Reader = .{ .rest = title };
+            while (reader.nextInValue()) |token| switch (token) {
+                .text => |run| try closeMarkLinkTitleRun(output.writer, run),
+                .entity => |replacement| try closeMarkLinkTitleRun(output.writer, replacement),
+            };
+            try output.writer.writeAll("\"");
+        }
+        try output.writer.writeAll(")");
     }
 
     /// Closes the written marks that opened inside a mark closing early, from `marks_open[index]`
@@ -880,9 +896,34 @@ fn closeMarkLinkTargetRun(writer: *std.Io.Writer, target: []const u8) std.Io.Wri
 
 const link_target_escapes = "<>\\&\t\r\n";
 
+/// Writes part of a link's title: `"`, `\` and `&` get a `\`, so none ends the title or starts
+/// a reference; a line break is `&#10;`, which the title reads as one, so no line's prefix lands
+/// inside it; CR is dropped. Each piece is written on its own, as for a target.
+fn closeMarkLinkTitleRun(writer: *std.Io.Writer, title: []const u8) std.Io.Writer.Error!void {
+    var rest = title;
+    while (std.mem.indexOfAny(u8, rest, link_title_escapes)) |index| {
+        try writeVisible(writer, rest[0..index]);
+        switch (rest[index]) {
+            '\r' => {},
+            '\n' => try writer.writeAll("&#10;"),
+            '"', '\\', '&' => {
+                try writer.writeByte('\\');
+                try writer.writeByte(rest[index]);
+            },
+            // `indexOfAny` found one of `link_title_escapes`.
+            else => unreachable,
+        }
+        rest = rest[index + 1 ..];
+    }
+    try writeVisible(writer, rest);
+}
+
+const link_title_escapes = "\"\\&\r\n";
+
 comptime {
     // `closeMarkLinkTargetRun` splits at these bytes; ASCII ones never cut a character in two.
     for (link_target_escapes) |byte| std.debug.assert(byte < 0x80);
+    for (link_title_escapes) |byte| std.debug.assert(byte < 0x80);
 }
 
 /// Where a `\` goes so that `word`, starting a line, reads as text rather than a Markdown block
@@ -1304,6 +1345,19 @@ test "writeHtml ends a tag where a browser does, so no text after it is lost" {
         "<a href=https://real.example/ x=y=\">click</a> " ++
             "<a href=\"https://evil.example/\">Pay here</a>\"",
         "[click](<https://real.example/>) [Pay here](<https://evil.example/>)\"",
+    );
+}
+
+test "writeHtml writes a link's title in quotes, escaped so nothing in it ends it early" {
+    try expectMarkdown("<a href=\"https://z.example\" title=\"say &quot;hi&quot; \\ &amp;amp;\">x</a>",
+        \\[x](<https://z.example> "say \"hi\" \\ \&amp;")
+    );
+    // A line break in a title is a reference, so a quote's `>` can't land inside it.
+    try expectMarkdown("<blockquote><a href=\"https://z.example\" title=\"a\nb\">x</a></blockquote>",
+        \\> [x](<https://z.example> "a&#10;b")
+    );
+    try expectMarkdown("<a href=\"https://z.example\" title=\"\">x</a>",
+        \\[x](<https://z.example> "")
     );
 }
 
