@@ -17,7 +17,8 @@ const Example = struct {
     section: []const u8,
 };
 
-/// Why a listed example doesn't match: the plan's chunk that will make it match.
+/// Why a listed example doesn't match: the plan's chunk that will make it match, the owner's
+/// deliberate difference, a known limit, or an artefact of the test.
 const Reason = enum {
     /// The owner's D16: `messages` collapses spaces as Teams renders them.
     deliberate_d16_whitespace,
@@ -252,6 +253,7 @@ fn writeWanted(writer: *std.Io.Writer, html: []const u8) std.Io.Writer.Error!voi
             // The last line break of a code block is the spec's, not the code's, unless the last
             // line is blank, which `send` keeps with one.
             if (std.mem.startsWith(u8, html[index..], "</code></pre>")) {
+                std.debug.assert(index >= 2);
                 if (std.mem.indexOfScalar(u8, "\n>", html[index - 2]) == null) continue;
             }
             try writer.writeByte('\n');

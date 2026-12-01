@@ -212,9 +212,9 @@ const MarkdownBlocks = struct {
                 written_count += 1;
             }
         }
-        var last_empty = false;
+        var empty_last = false;
         for (out.blocks.lines[first..end]) |line| {
-            const empty = line.spaces == 0 and line.start == line.end;
+            const empty = if (line.spaces > 0) false else line.start == line.end;
             // HTML drops a line break right after `<pre>`: one more keeps a blank first line.
             if (written_count == 0) {
                 if (empty) try out.writer.writeByte('\n');
@@ -224,10 +224,10 @@ const MarkdownBlocks = struct {
             try out.writer.splatByteAll(' ', line.spaces);
             try writeEscaped(out.writer, out.blocks.text[line.start..line.end]);
             written_count += 1;
-            last_empty = empty;
+            empty_last = empty;
         }
         // A last line break shows nothing in HTML: one more keeps a blank last line.
-        if (last_empty) try out.writer.writeByte('\n');
+        if (empty_last) try out.writer.writeByte('\n');
         try out.writer.writeAll("</pre>");
     }
 
