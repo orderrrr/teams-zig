@@ -30,6 +30,8 @@ const Reason = enum {
     /// `messages` leaves out markup around nothing, as before: code of only spaces shows
     /// nothing.
     deliberate_empty_markup,
+    /// The owner's D4: Teams draws `<h5>` and `<h6>` as plain text, so they are sent as `<h4>`.
+    deliberate_d4_small_headings,
     /// The owner's D6: raw HTML is text, escaped, so no typed tag becomes markup.
     deliberate_d6_raw_html,
     /// The owner's D15: a link or image with no text stays text, as an `<a>` with no text
@@ -64,6 +66,9 @@ const listed = [_]Listed{
     } },
     .{ .reason = .deliberate_d15_empty_text, .examples = &.{
         484, 487, 581,
+    } },
+    .{ .reason = .deliberate_d4_small_headings, .examples = &.{
+        62, 72,
     } },
 };
 

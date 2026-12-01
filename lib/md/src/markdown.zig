@@ -347,9 +347,9 @@ const Output = struct {
         try output.textRun(run, textNext(after));
     }
 
-    /// Writes `run` word by word, its whitespace as spaces; `last_next` is what follows its
+    /// Writes `run` word by word, its whitespace as spaces; `next_last` is what follows its
     /// last word, if no whitespace does.
-    fn textRun(output: *Output, run: []const u8, last_next: Neighbour) std.Io.Writer.Error!void {
+    fn textRun(output: *Output, run: []const u8, next_last: Neighbour) std.Io.Writer.Error!void {
         std.debug.assert(run.len > 0);
         if (std.mem.indexOfScalar(u8, html.whitespace, run[0]) != null) output.space_pending = true;
         var words = std.mem.tokenizeAny(u8, run, html.whitespace);
@@ -360,7 +360,7 @@ const Output = struct {
             try output.flush();
             // A word followed by whitespace owes a space.
             const space_after = words.index < run.len;
-            const next: Neighbour = if (space_after) .space else last_next;
+            const next: Neighbour = if (space_after) .space else next_last;
             try output.textWord(word, .{
                 .next = next,
                 .previous = previous,
@@ -892,7 +892,6 @@ const Output = struct {
         const item_type = html_tag.attribute("itemtype") orelse "";
         if (std.mem.endsWith(u8, item_type, "/Emoji")) {
             const alt = html_tag.attribute("alt") orelse "";
-            if (alt.len == 0) return;
             // As text is, so it is escaped as text is: inside a link too, and at a line's start.
             // What follows each piece of it is not known here.
             var reader: html.Reader = .{ .rest = alt };
@@ -901,12 +900,11 @@ const Output = struct {
                 .entity => |replacement| try output.textRun(replacement, .unknown),
             };
             return;
-        } else {
-            const previous = output.textPrevious(output.startsLine());
-            try output.flush();
-            // Through `textWord`, so inside a link its brackets can't make a nested link.
-            try output.textWord("[image]", .{ .next = .unknown, .previous = previous });
         }
+        const previous = output.textPrevious(output.startsLine());
+        try output.flush();
+        // Through `textWord`, so inside a link its brackets can't make a nested link.
+        try output.textWord("[image]", .{ .next = .unknown, .previous = previous });
         output.wroteText();
     }
 

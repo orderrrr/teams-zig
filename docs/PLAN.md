@@ -718,7 +718,7 @@ Measured at `d761297`, all 652 spec examples: `send` matched 192 exactly (220 al
 - D1 Code fences only at a line start, as CommonMark. Ends the 0.8.0 "``` anywhere on a line" rule.
 - D2 A new line in a paragraph is a line break (`<br>`), not a soft break. Kept.
 - D3 Blank lines kept as `<p>&nbsp;</p>`. Kept.
-- D4 Headings `#` to `######` and setext headings, as CommonMark. First one live send to `48:notes`, confirmed by the owner at the time, to see how Teams shows `<h4>`–`<h6>`.
+- D4 Headings `#` to `######` and setext headings, as CommonMark. First one live send to `48:notes`, confirmed by the owner at the time, to see how Teams shows `<h4>`–`<h6>`. Result (2026-12-01, the comms agent's live send to `48:notes` at 14:41): Teams draws `<h4>` as a bold heading, but `<h5>` and `<h6>` as plain text joined on one line. The owner chose: `send` writes `#####` and `######` as `<h4>`. Spec examples 62 and 72 are listed as deliberate D4.
 - D5 An image is sent as a link to it, with the alt text as the link text.
 - D6 Raw HTML, inline or as a block, stays escaped text.
 - D7 Links only to `http`, `https` and `mailto:`.
@@ -938,3 +938,4 @@ Nothing else is public; `html.zig`'s reader stays inside the library.
   - STYLE (applied): no `ImageAltStart` middleman (5.1).
   - Tiger Style (applied): `TextAround` moved into `Output`'s types; `Neighbour`'s methods take `neighbour`; image values worked out where they are used; an assert that alt text isn't empty.
   - mr-review, decided by the agent as they restore approved behaviour, each with a test: a crash from C8, `<p><b>a<br></b><b>x</b></p>` failed an assert in `tagMarkOpenGoesOn` (a panic in ReleaseSafe), now a guard, so a mark closed after a line break doesn't join one opened after it; G18's gap, an emoji's alt text that starts with a space or holds a raw line break wasn't escaped, now written through the same word loop as typed text (`textRun`). G19, decided via comms (option 1): an underlined heading inside a link with text after it breaks the link (display only, hand-made HTML); `===` joins the existing known limit for text after a line break inside a link.
+- **Phase C gate, round 4** (2026-12-01, on `dc7adde..a3f9356`): mr-review passed, with nothing new; it checked the `tagMarkOpenGoesOn` guard on every path and ran 200,000 random emoji alt texts against typed text and 400,000 random messages for panics, with no difference and no panic. STYLE (applied): the dead empty-alt check removed (5.2), the emoji branch a guard with no `else` (5.4). Tiger Style (applied): `wroteText` only on the `[image]` path; `next_last`, qualifier last. Also in this commit, the owner's D4 answer: `send` writes `#####` and `######` as `<h4>`.

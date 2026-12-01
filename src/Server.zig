@@ -339,7 +339,9 @@ const tools_list = std.fmt.comptimePrint(
 ++
     \\ `![alt](https://…)` as a link to the image named by its alt text, `# ` to `###### `
 ++
-    \\ headings (the space is needed) or a line of `=` or `-` under text, a line of three
+    \\ headings (the space is needed; `#####` and `######` send as `####`, as Teams shows
+++
+    \\ smaller ones as plain text) or a line of `=` or `-` under text, a line of three
 ++
     \\ `-`, `*` or `_` as a rule, `- `,
 ++
@@ -911,7 +913,9 @@ const tools_list_expected =
 ++
     \\ `![alt](https://…)` as a link to the image named by its alt text, `# ` to `###### `
 ++
-    \\ headings (the space is needed) or a line of `=` or `-` under text, a line of three
+    \\ headings (the space is needed; `#####` and `######` send as `####`, as Teams shows
+++
+    \\ smaller ones as plain text) or a line of `=` or `-` under text, a line of three
 ++
     \\ `-`, `*` or `_` as a rule, `- `,
 ++

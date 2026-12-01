@@ -167,9 +167,11 @@ const MarkdownBlocks = struct {
                 if (!tight) try out.writer.writeAll("</p>");
             },
             .heading => |heading| {
-                try out.writer.print("<h{d}>", .{heading.level});
+                // Teams draws `<h5>` and `<h6>` as plain text, so they are `<h4>` (D4).
+                const level = @min(heading.level, heading_level_max);
+                try out.writer.print("<h{d}>", .{level});
                 try out.writeInlineLines(heading.lines);
-                try out.writer.print("</h{d}>", .{heading.level});
+                try out.writer.print("</h{d}>", .{level});
             },
             .thematic_break => try out.writer.writeAll("<hr>"),
             .code => |code| try out.writeCode(code),
@@ -242,6 +244,9 @@ const MarkdownBlocks = struct {
         });
     }
 };
+
+/// The smallest heading Teams draws as one: `<h5>` and `<h6>` show as plain text (D4).
+const heading_level_max = 4;
 
 const inline_special = "\\`[*_~\n&<!";
 
@@ -1745,6 +1750,9 @@ test "writeMarkdown writes paragraphs, line breaks and blank lines" {
 test "writeMarkdown writes headings, quotes and lists as CommonMark reads them" {
     try expectMarkdown("## fake *one*", "<h2>fake <i>one</i></h2>");
     try expectMarkdown("#### fake", "<h4>fake</h4>");
+    // Teams draws `<h5>` and `<h6>` as plain text, so they are sent as `<h4>` (the owner's D4).
+    try expectMarkdown("##### fake", "<h4>fake</h4>");
+    try expectMarkdown("###### fake", "<h4>fake</h4>");
     try expectMarkdown("fake\n===", "<h1>fake</h1>");
     try expectMarkdown("> fake one\n>fake two",
         \\<blockquote><p>fake one<br>fake two</p></blockquote>
