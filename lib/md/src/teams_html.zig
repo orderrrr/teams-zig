@@ -167,6 +167,9 @@ const MarkdownBlocks = struct {
                 if (!tight) try out.writer.writeAll("</p>");
             },
             .heading => |heading| {
+                // Blocks reads `#` to `######` and underlines as levels 1 to 6.
+                std.debug.assert(heading.level >= 1);
+                std.debug.assert(heading.level <= 6);
                 // Teams draws `<h5>` and `<h6>` as plain text, so they are `<h4>` (D4).
                 const level = @min(heading.level, heading_level_max);
                 try out.writer.print("<h{d}>", .{level});
@@ -247,6 +250,12 @@ const MarkdownBlocks = struct {
 
 /// The smallest heading Teams draws as one: `<h5>` and `<h6>` show as plain text (D4).
 const heading_level_max = 4;
+
+comptime {
+    std.debug.assert(heading_level_max >= 1);
+    // Below the deepest level Blocks reads, 6, or the clamp would do nothing.
+    std.debug.assert(heading_level_max < 6);
+}
 
 const inline_special = "\\`[*_~\n&<!";
 

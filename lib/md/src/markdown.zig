@@ -229,6 +229,9 @@ const Output = struct {
     /// The quotes and lists shown, outermost first: a line's prefix is theirs, in this order.
     containers: [container_count_max]Container = undefined,
     container_count: u8 = 0,
+    /// The line holds only a number of 1 to 9 digits, written last, so a `.` or `)` right after
+    /// it would make a numbered item.
+    line_number_pending: bool = false,
     /// How many times text or a code block was written, to tell an empty quote.
     text_count: u32 = 0,
     /// The open heading, if any, and how it is written.
@@ -355,7 +358,7 @@ const Output = struct {
         var words = std.mem.tokenizeAny(u8, run, html.whitespace);
         while (words.next()) |word| {
             const starts_line = output.startsLine();
-            const escape_index = if (starts_line) textEscapeIndex(word) else null;
+            const escape_index = output.textEscapeLineStart(word, starts_line);
             const previous = output.textPrevious(starts_line);
             try output.flush();
             // A word followed by whitespace owes a space.
@@ -368,6 +371,10 @@ const Output = struct {
             });
             output.wroteText();
             output.space_pending = space_after;
+            // A number alone at a line's start, with its `.` or `)` to come after a tag.
+            if (starts_line) {
+                if (!space_after) output.line_number_pending = textNumberWord(word);
+            }
         }
     }
 
@@ -463,12 +470,14 @@ const Output = struct {
         // as a quote.
         const starts_line = output.startsLine();
         const previous = output.textPrevious(starts_line);
+        const escape_index = output.textEscapeLineStart(replacement, starts_line);
         try output.flush();
-        if (starts_line) {
-            if (std.mem.eql(u8, replacement, ">")) try output.writer.writeByte('\\');
-        }
         // Escaped as typed text is.
-        try output.textWord(replacement, .{ .next = textNext(after), .previous = previous });
+        try output.textWord(replacement, .{
+            .next = textNext(after),
+            .previous = previous,
+            .escape_index = escape_index,
+        });
         output.wroteText();
     }
 
@@ -499,7 +508,18 @@ const Output = struct {
         try output.endLine();
     }
 
+    /// Where a `\` goes in `word` so it doesn't start a block: as a line's first word, a block
+    /// marker (`textEscapeIndex`); right after a number alone at a line's start, the number's
+    /// `.` or `)`.
+    fn textEscapeLineStart(output: *const Output, word: []const u8, starts_line: bool) ?u32 {
+        if (starts_line) return textEscapeIndex(word);
+        if (!output.line_number_pending) return null;
+        if (std.mem.indexOfScalar(u8, ".)", word[0]) == null) return null;
+        return 0;
+    }
+
     fn wroteText(output: *Output) void {
+        output.line_number_pending = false;
         output.text_count +|= 1;
         output.list_closed = null;
         output.line_has_text = true;
@@ -1383,6 +1403,13 @@ fn textEscapesReference(rest: []const u8, next: Neighbour) bool {
     return entities.referenceAt(rest, &buffer) != null;
 }
 
+/// Whether `word` is a number of 1 to 9 digits, as a numbered item's marker holds.
+fn textNumberWord(word: []const u8) bool {
+    if (word.len == 0) return false;
+    if (word.len > 9) return false;
+    return std.mem.indexOfNone(u8, word, "0123456789") == null;
+}
+
 /// Where a `\` goes so that `word`, starting a line, reads as text rather than a Markdown block
 /// marker; null if it can't read as one. Catches quotes (`>`), fences (`` ``` ``, `~~~`),
 /// headings, bullets, rules and underlines (a word of one repeated `#`, `-`, `*`, `+`, `_` or
@@ -2118,6 +2145,11 @@ test "writeHtml escapes a line's start after a line break inside a mark or link"
     try expectMarkdown("<p>" ++ emoji ++ "1. q\"></p>", "1\\. q");
     try expectMarkdown("<p>" ++ emoji ++ " - x\"></p>", "\\- x");
     try expectMarkdown("<p>" ++ emoji ++ "a\n# x\"></p>", "a # x");
+    // A number and its `.` or `)` split by a tag still make a numbered item.
+    try expectMarkdown("<p>1<span></span>. x</p>", "1\\. x");
+    try expectMarkdown("<p>12<span></span>) x</p>", "12\\) x");
+    try expectMarkdown("<p>" ++ emoji ++ "1\">. x</p>", "1\\. x");
+    try expectMarkdown("<p>a1<span></span>. x</p>", "a1. x");
     // A mark that closes after the line break writes its closer on the line before.
     try expectMarkdown("<p><b>a<br></b>- x</p>", "**a**\n\\- x");
     try expectMarkdown("<p><b>a<br></b>&gt; x</p>", "**a**\n\\> x");
