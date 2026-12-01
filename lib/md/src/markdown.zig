@@ -1427,18 +1427,18 @@ fn textEscapesReference(rest: []const u8, next: Neighbour) bool {
 /// word (`digit_count_before` of them).
 fn textEscapeLineStart(word: []const u8, digit_count_before: ?u8) ?u32 {
     std.debug.assert(word.len > 0);
-    const count_before = digit_count_before orelse return null;
-    std.debug.assert(count_before <= list_number_digits_max);
+    const digits_before = digit_count_before orelse return null;
+    std.debug.assert(digits_before <= list_number_digits_max);
     // None before: the word starts the line.
-    if (count_before == 0) {
+    if (digits_before == 0) {
         if (textEscapeLineStartMarker(word)) return 0;
     }
     // A numbered item's marker: the number's digits, then `.` or `)` ending the word. A number
     // marker is short; anything longer is just text.
     const digit_count = std.mem.indexOfNone(u8, word, "0123456789") orelse return null;
-    if (count_before + digit_count == 0) return null;
+    if (digits_before + digit_count == 0) return null;
     if (digit_count + 1 != word.len) return null;
-    if (count_before + digit_count > list_number_digits_max) return null;
+    if (digits_before + digit_count > list_number_digits_max) return null;
     if (std.mem.indexOfScalar(u8, ".)", word[digit_count]) == null) return null;
     return @intCast(digit_count);
 }
@@ -1448,11 +1448,11 @@ fn textEscapeLineStart(word: []const u8, digit_count_before: ?u8) ?u32 {
 /// list number's length.
 fn textRunNumberDigitCount(digit_count_before: ?u8, word: []const u8) u8 {
     std.debug.assert(word.len > 0);
-    const count_before = digit_count_before orelse return 0;
-    std.debug.assert(count_before <= list_number_digits_max);
+    const digits_before = digit_count_before orelse return 0;
+    std.debug.assert(digits_before <= list_number_digits_max);
     if (std.mem.indexOfNone(u8, word, "0123456789") != null) return 0;
-    if (count_before + word.len > list_number_digits_max) return 0;
-    return @intCast(count_before + word.len);
+    if (digits_before + word.len > list_number_digits_max) return 0;
+    return @intCast(digits_before + word.len);
 }
 
 /// Whether `word`, starting a line, would read as a Markdown block marker other than a
