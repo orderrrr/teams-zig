@@ -23,8 +23,6 @@ const Reason = enum {
     c1_escapes,
     /// Read back: a loose list's items lose the blank line between them.
     c3_loose_lists,
-    /// Read back: `<h4>` to `<h6>` are plain text.
-    c5_headings_4_to_6,
     /// Read back: an ordered list's start number is lost, and lists side by side join.
     c6_list_starts,
     /// Read back: blocks inside a list item aren't indented to it.
@@ -143,9 +141,6 @@ const read_back_listed = [_]Listed{
     } },
     .{ .reason = .c3_loose_lists, .examples = &.{
         306, 311, 313, 314, 315, 317, 326,
-    } },
-    .{ .reason = .c5_headings_4_to_6, .examples = &.{
-        62, 72,
     } },
     .{ .reason = .c6_list_starts, .examples = &.{
         265, 267, 268, 271, 296, 297, 301, 302,

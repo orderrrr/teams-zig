@@ -224,7 +224,7 @@ const Output = struct {
     /// The next line starts a list item, so it gets the item's marker.
     item_starting: bool = false,
     /// The next line starts a heading of this level (1 to 3).
-    heading_starting: ?u2 = null,
+    heading_starting: ?u3 = null,
     /// Inside `<pre>`: text is written as it is, line by line, inside a fence.
     code_block: ?CodeBlock = null,
 
@@ -951,12 +951,12 @@ fn textEscapeIndex(word: []const u8) ?u32 {
     return null;
 }
 
-/// The Markdown level of `h1`, `h2` or `h3`, or null for any other tag. Smaller headings are
-/// shown as plain lines.
-fn headingLevel(tag: *const html.Tag) ?u2 {
-    if (tag.is("h1")) return 1;
-    if (tag.is("h2")) return 2;
-    if (tag.is("h3")) return 3;
+/// The Markdown level of `h1` to `h6`, or null for any other tag.
+fn headingLevel(tag: *const html.Tag) ?u3 {
+    const names = [_][]const u8{ "h1", "h2", "h3", "h4", "h5", "h6" };
+    for (names, 1..) |name, level| {
+        if (tag.is(name)) return @intCast(level);
+    }
     return null;
 }
 
@@ -1109,8 +1109,8 @@ test "writeHtml looks past a tag it writes nothing for when it looks for a word 
 }
 
 test "writeHtml looks for a word after an italic as messages writes the tags after it" {
-    // `<h4>`–`<h6>` and a stray `</br>` or `</pre>` write nothing.
-    try expectMarkdown("<i>a</i><h4>b", "*a*b");
+    // An unknown tag and a stray `</br>` or `</pre>` write nothing.
+    try expectMarkdown("<i>a</i><font>b", "*a*b");
     try expectMarkdown("<i>a</i></br>b", "*a*b");
     try expectMarkdown("<i>a</i></pre>b", "*a*b");
     // Inside a link, code is text.
@@ -1470,6 +1470,7 @@ test "writeHtml keeps control bytes escaped in code blocks and closes an unclose
 test "writeHtml writes headings on their own lines" {
     const headings = "fake<h2>Fake heading</h2><p>after</p><h3>Small</h3>";
     try expectMarkdown(headings, "fake\n## Fake heading\nafter\n### Small");
+    try expectMarkdown("<h4>a</h4><h5>b</h5><h6>c</h6>", "#### a\n##### b\n###### c");
 }
 
 test "writeHtml writes a rule as ***, which no text above can turn into a heading" {
