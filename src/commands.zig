@@ -126,7 +126,7 @@ const RunError = chat.Client.Error || Io.Writer.Error || ChatNameError || WatchE
 const ChatNameError = error{ ChatNameNotFound, ChatNameAmbiguous };
 
 /// Failures of `send` found before any request.
-const SendError = error{SendTextTooLong};
+const SendError = error{ SendTextTooLong, SendShowsNothing };
 
 /// Failures of `watch` beyond the Chat Service's and the output's.
 const WatchError = Seen.Error;
@@ -310,8 +310,8 @@ pub const Command = union(enum) {
     }
 };
 
-/// Sends `send.text` as one message and prints when it arrived. Text too long to send is
-/// refused before any request.
+/// Sends `send.text` as one message and prints when it arrived. Text too long to send, or
+/// that shows nothing (only link reference definitions), is refused before any request.
 fn runSend(
     client: *chat.Client,
     cache: *Cache,
@@ -327,17 +327,18 @@ fn runSend(
     defer send_arena.deinit();
 
     const arena = send_arena.allocator();
+    var html: Io.Writer.Allocating = .init(arena);
+    // An Allocating writer fails only when it can't grow.
+    md.writeMarkdownAsHtml(&html.writer, send.text, .web) catch return error.OutOfMemory;
+    // The text holds more than whitespace (see `Command.parse`), but link reference
+    // definitions write nothing.
+    if (html.written().len == 0) return error.SendShowsNothing;
+    if (html.written().len > chat.Client.content_size_max) return error.SendTextTooLong;
+
     const found: FoundChat = switch (send.chat) {
         .id => |id| .{ .given = id },
         .name => |name| try findChat(client, cache, arena, name, clock, stdout, started_at),
     };
-
-    var html: Io.Writer.Allocating = .init(arena);
-    // An Allocating writer fails only when it can't grow.
-    md.writeMarkdownAsHtml(&html.writer, send.text, .web) catch return error.OutOfMemory;
-    // The text holds more than whitespace (see `Command.parse`), so some HTML comes out.
-    std.debug.assert(html.written().len > 0);
-    if (html.written().len > chat.Client.content_size_max) return error.SendTextTooLong;
 
     const user = try selfUser(client, cache);
     // Never retried: a cached id that answers 404 is forgotten, and the command fails. A 404
@@ -1016,6 +1017,8 @@ pub fn writeErrorHint(
         error.SendTextTooLong => "the text is too long: at most " ++
             std.fmt.comptimePrint("{d}", .{send_text_size_max / 1024}) ++
             " KiB, and less if it holds many of & < > \"",
+        error.SendShowsNothing => "the text would show nothing: link reference definitions " ++
+            "(`[label]: https://…`) alone show nothing",
         error.ConversationIdTooLong => "the Chat Service sent a chat id longer than teams-zig " ++
             "keeps track of",
         error.UnexpectedStatus => {
@@ -1298,7 +1301,7 @@ test "lookupErrorSkips skips errors about one chat and stops on ones that hit ev
     try std.testing.expect(!lookupErrorSkips(error.ConnectFailed, null));
 }
 
-test "runSend refuses text too long to send before any request" {
+test "runSend refuses text too long to send, or that shows nothing, before any request" {
     var client: chat.Client = undefined;
     // A fake token: a request would be refused with another error. None is expected, which
     // `response_status` staying null confirms.
@@ -1325,6 +1328,15 @@ test "runSend refuses text too long to send before any request" {
     const quoted: Command.Send = .{ .chat = .{ .id = "48:notes" }, .text = &quotes };
     const quoted_result = runSend(&client, &cache, &clock, &out.writer, &started_at, &quoted);
     try std.testing.expectError(error.SendTextTooLong, quoted_result);
+
+    // Link reference definitions alone show nothing; a chat given by name isn't looked up.
+    const definitions: Command.Send = .{
+        .chat = .{ .name = "fake chat" },
+        .text = "[a]: https://z.example\n\n[b]: https://z.example/b 'fake'",
+    };
+    const definitions_result =
+        runSend(&client, &cache, &clock, &out.writer, &started_at, &definitions);
+    try std.testing.expectError(error.SendShowsNothing, definitions_result);
     try std.testing.expectEqual(null, client.response_status);
     try std.testing.expectEqualStrings("", out.written());
 }
