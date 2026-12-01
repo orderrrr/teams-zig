@@ -1301,7 +1301,7 @@ test "lookupErrorSkips skips errors about one chat and stops on ones that hit ev
     try std.testing.expect(!lookupErrorSkips(error.ConnectFailed, null));
 }
 
-test "runSend refuses text too long to send, or that shows nothing, before any request" {
+test "runSend refuses text too long to send, or that writes no HTML, before any request" {
     var client: chat.Client = undefined;
     // A fake token: a request would be refused with another error. None is expected, which
     // `response_status` staying null confirms.

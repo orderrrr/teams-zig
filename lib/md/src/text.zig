@@ -111,6 +111,14 @@ test "writeVisible shows a lone 8-bit C1 byte and keeps the same byte inside a c
     try std.testing.expectEqualStrings("fake \\x9b2J \\x80\\x9f ā \xe0\xa1\x81", out.written());
 }
 
+test "writeVisible shows the C1 bytes inside a sequence past U+10FFFF, which is no character" {
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+
+    try writeVisible(&out.writer, "\xF4\x90\x9B\x80");
+    try std.testing.expectEqualStrings("\xF4\\x90\\x9b\\x80", out.written());
+}
+
 test "writeVisible shows a lone C1 byte after a character cut off at the end" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();

@@ -16,6 +16,8 @@ pub fn charAt(text: []const u8) Char {
     if (len > text.len) return invalid;
     // `utf8Decode` checks a sequence of 2 to 4 bytes; a 1-byte one is ASCII here.
     const code = std.unicode.utf8Decode(text[0..len]) catch return invalid;
+    std.debug.assert(len >= 1);
+    std.debug.assert(len <= text.len);
     return .{ .len = len, .code = code };
 }
 
@@ -29,4 +31,9 @@ test "charAt reads a whole valid character, or one byte with no code point" {
     try std.testing.expectEqual(invalid, charAt("\xE2\x82"));
     try std.testing.expectEqual(invalid, charAt("\xED\xA0\x80"));
     try std.testing.expectEqual(invalid, charAt("\xC0\x80"));
+    // Past U+10FFFF, a lead byte no character takes, and 3- and 4-byte overlong forms.
+    try std.testing.expectEqual(invalid, charAt("\xF4\x90\x80\x80"));
+    try std.testing.expectEqual(invalid, charAt("\xF5\x80\x80\x80"));
+    try std.testing.expectEqual(invalid, charAt("\xE0\x80\x80"));
+    try std.testing.expectEqual(invalid, charAt("\xF0\x80\x80\x80"));
 }
