@@ -272,14 +272,18 @@ const Output = struct {
 
     const ListClosed = struct {
         depth: u8,
-        ordered: bool,
+        kind: std.meta.Tag(ListKind),
         marker_other: bool,
     };
 
+    /// A bullet list, or an ordered one and its first number.
+    const ListKind = union(enum) {
+        bullet,
+        ordered: u32,
+    };
+
     const List = struct {
-        ordered: bool,
-        /// An ordered list's first number.
-        start: u32 = 1,
+        kind: ListKind,
         /// Its marker is `*` or `)`, not `-` or `.`, to part it from a list just before.
         marker_other: bool = false,
         item_count: u16 = 0,
@@ -291,7 +295,7 @@ const Output = struct {
 
         /// How wide this list's marker is for its current item: `- ` or `12. `.
         fn markerWidth(list: *const List) u8 {
-            if (!list.ordered) return 2;
+            if (list.kind == .bullet) return 2;
             // A number of at most 10 digits.
             const digit_count: u8 = @intCast(std.fmt.count("{d}", .{list.number()}));
             return digit_count + 2;
@@ -301,9 +305,13 @@ const Output = struct {
         /// Past nine digits a number is no list number, so the items after go on from the
         /// item count: CommonMark reads only the first item's number.
         fn number(list: *const List) u64 {
-            std.debug.assert(list.ordered);
-            if (list.item_count == 0) return list.start;
-            const counted = @as(u64, list.start) + list.item_count - 1;
+            const start = switch (list.kind) {
+                .ordered => |start| start,
+                // Only an ordered list has numbers.
+                .bullet => unreachable,
+            };
+            if (list.item_count == 0) return start;
+            const counted = @as(u64, start) + list.item_count - 1;
             if (counted > list_number_max) return list.item_count;
             return counted;
         }
@@ -331,12 +339,11 @@ const Output = struct {
         while (words.next()) |word| {
             const starts_line = output.startsLine();
             const escape_index = if (starts_line) textEscapeIndex(word) else null;
-            // Right after other output, with no space, the word follows markup or text.
-            const previous: Next = if (starts_line or output.space_pending) .space else .markup;
+            const previous = output.textPrevious(starts_line);
             try output.flush();
             // A word followed by whitespace owes a space.
             const space_after = words.index < run.len;
-            const next: Next = if (space_after) .space else textNext(after);
+            const next: Neighbour = if (space_after) .space else textNext(after);
             try output.textWord(word, .{
                 .next = next,
                 .previous = previous,
@@ -370,9 +377,9 @@ const Output = struct {
     /// and `escape_index`, a byte to escape as the line's first block marker
     /// (`textEscapeIndex`).
     const TextAround = struct {
-        next: Next,
+        next: Neighbour,
         /// What the output holds right before the word.
-        previous: Next = .space,
+        previous: Neighbour,
         escape_index: ?u32 = null,
     };
 
@@ -387,25 +394,27 @@ const Output = struct {
         around: TextAround,
     ) bool {
         std.debug.assert(index < word.len);
-        const next = around.next;
         const byte = word[index];
         if (byte >= 0x80) return false;
         if (output.markIndex(.code) != null) return false;
         if (output.markIndex(.link) != null) {
             if (std.mem.indexOfScalar(u8, link_text_escapes, byte) != null) return true;
         }
-        const before: Next = if (index > 0) .{ .byte = word[index - 1] } else around.previous;
-        const after: Next = if (index + 1 < word.len) .{ .byte = word[index + 1] } else next;
+        const before: Neighbour = if (index > 0) .{ .byte = word[index - 1] } else around.previous;
+        const after: Neighbour = if (index + 1 < word.len)
+            .{ .byte = word[index + 1] }
+        else
+            around.next;
         return switch (byte) {
             '*', '`', '[' => true,
             '_' => textEscapesUnderscore(before, after),
             // Before a space, `<` opens nothing.
             '<' => after != .space,
             '\\' => textEscapesBackslash(after),
-            '&' => textEscapesReference(word[index..], next),
+            '&' => textEscapesReference(word[index..], around.next),
             '~' => textEscapesTilde(before, after),
             // Before a link's `[`, or markup that could be one.
-            '!' => if (after == .markup) true else after.is('['),
+            '!' => if (after == .unknown) true else after.is('['),
             '#' => output.textEscapesHash(word, index),
             else => false,
         };
@@ -446,7 +455,7 @@ const Output = struct {
         // Asked before `flush`, which writes the line's prefix. `&gt;` starting a line would read
         // as a quote.
         const starts_line = output.startsLine();
-        const previous: Next = if (starts_line or output.space_pending) .space else .markup;
+        const previous = output.textPrevious(starts_line);
         try output.flush();
         if (starts_line) {
             if (std.mem.eql(u8, replacement, ">")) try output.writer.writeByte('\\');
@@ -456,12 +465,20 @@ const Output = struct {
         output.wroteText();
     }
 
+    /// What the output holds before the next text, asked before `flush`: a space at a line's
+    /// start or after a space owed; else markup or text, not known here.
+    fn textPrevious(output: *const Output, starts_line: bool) Neighbour {
+        if (starts_line) return .space;
+        if (output.space_pending) return .space;
+        return .unknown;
+    }
+
     /// The next text starts its line, with only the line's prefix before it: no text and no
     /// marker that `flush` would write. A mark already written, as one open across a line
     /// break or a link's `[`, writes nothing more.
     fn startsLine(output: *const Output) bool {
         if (output.line_has_text) return false;
-        if (output.closers_pending_count > 0) return false;
+        // Waiting closers go on the line before (`flush` writes them first).
         for (output.marks_open[0..output.marks_open_count]) |mark| {
             if (!output.marks_written.contains(mark)) return false;
         }
@@ -531,21 +548,15 @@ const Output = struct {
         if (headingLevel(html_tag)) |level| {
             try output.endLine();
             output.afterQuoteLine();
-            output.heading = tagOpenHeading(level, after, output.text_count);
-            switch (output.heading) {
-                // Its text would join the text above it, so a blank line comes first.
-                .setext => {
-                    if (!output.at_start) {
-                        if (!output.itemStarting()) output.blankLine();
-                    }
-                },
-                .none, .atx_starting, .atx => {},
-            }
+            output.heading = output.tagOpenHeading(level, after);
+            output.tagOpenHeadingSpacing();
             return;
         }
         if (html_tag.is("blockquote")) return output.tagOpenQuote();
-        if (html_tag.is("ul")) return output.tagOpenList(false, 1);
-        if (html_tag.is("ol")) return output.tagOpenList(true, tagOpenListStart(html_tag));
+        if (html_tag.is("ul")) return output.tagOpenList(.bullet);
+        if (html_tag.is("ol")) {
+            return output.tagOpenList(.{ .ordered = tagOpenListStart(html_tag) });
+        }
         if (html_tag.is("li")) return output.tagOpenItem();
         if (html_tag.is("p")) return output.tagOpenBlock();
         if (html_tag.is("div")) return output.tagOpenBlock();
@@ -566,6 +577,8 @@ const Output = struct {
                     try output.endLine();
                 },
                 .setext => |setext| {
+                    std.debug.assert(setext.level >= 1);
+                    std.debug.assert(setext.level <= 2);
                     try output.flushSpacing();
                     if (setext.text_count == output.text_count) {
                         // With no text, an underline would be text or a rule: `#` marks.
@@ -869,28 +882,54 @@ const Output = struct {
     /// An emoji is its `alt` text, which holds the emoji itself; any other image is `[image]`.
     fn tagOpenImage(output: *Output, html_tag: *const html.Tag) std.Io.Writer.Error!void {
         const item_type = html_tag.attribute("itemtype") orelse "";
+        const starts_line = output.startsLine();
+        const previous = output.textPrevious(starts_line);
         if (std.mem.endsWith(u8, item_type, "/Emoji")) {
             const alt = html_tag.attribute("alt") orelse "";
             if (alt.len == 0) return;
             try output.flush();
-            try output.tagOpenImageAlt(alt);
+            try output.tagOpenImageAlt(alt, .{ .previous = previous, .starts_line = starts_line });
         } else {
             try output.flush();
             // Through `textWord`, so inside a link its brackets can't make a nested link.
-            try output.textWord("[image]", .{ .next = .markup });
+            try output.textWord("[image]", .{ .next = .unknown, .previous = previous });
         }
         output.wroteText();
     }
 
-    /// An emoji's `alt`, decoded, written as text is, so inside a link it is escaped too.
-    fn tagOpenImageAlt(output: *Output, alt: []const u8) std.Io.Writer.Error!void {
+    /// An emoji's `alt`, decoded, written as text is, so inside a link it is escaped too, and
+    /// at a line's start its first word is escaped as a block marker. What follows each piece
+    /// of it is not known here.
+    fn tagOpenImageAlt(
+        output: *Output,
+        alt: []const u8,
+        start: ImageAltStart,
+    ) std.Io.Writer.Error!void {
         var reader: html.Reader = .{ .rest = alt };
-        while (reader.nextInValue()) |token| switch (token) {
-            // What follows the alt text is unknown: some markup, or nothing.
-            .text => |run| try output.textWord(run, .{ .next = .markup }),
-            .entity => |replacement| try output.textWord(replacement, .{ .next = .markup }),
-        };
+        var around: TextAround = .{ .next = .unknown, .previous = start.previous };
+        var starts_line = start.starts_line;
+        while (reader.nextInValue()) |token| {
+            const piece = switch (token) {
+                .text => |run| run,
+                .entity => |replacement| replacement,
+            };
+            around.escape_index = null;
+            if (starts_line) {
+                const word_end = std.mem.indexOfAny(u8, piece, html.whitespace) orelse piece.len;
+                if (word_end > 0) around.escape_index = textEscapeIndex(piece[0..word_end]);
+            }
+            try output.textWord(piece, around);
+            around.previous = .unknown;
+            starts_line = false;
+        }
     }
+
+    /// What comes before an emoji's alt text: what the output holds, and whether the alt text
+    /// starts its line.
+    const ImageAltStart = struct {
+        previous: Neighbour,
+        starts_line: bool,
+    };
 
     /// A code block starts on its own line with a fence; its text follows on the next.
     /// `after` is the HTML after the `<pre>`.
@@ -957,24 +996,48 @@ const Output = struct {
     /// takes the other marker, so CommonMark reads two lists, not one. An outer item that is
     /// starting keeps its marker for the list's first line; an item that held nothing leaves
     /// no marker, as its list is gone when the next line starts.
-    fn tagOpenList(output: *Output, ordered: bool, start: u32) std.Io.Writer.Error!void {
+    fn tagOpenList(output: *Output, kind: ListKind) std.Io.Writer.Error!void {
         try output.endLine();
-        const marker_other = output.tagOpenListMarkerOther(ordered);
+        const marker_other = output.tagOpenListMarkerOther(kind);
         output.list_closed = null;
         output.list_depth +|= 1;
         if (output.list_depth <= list_depth_limit) output.containerPush(.{ .list = .{
-            .ordered = ordered,
-            .start = start,
+            .kind = kind,
             .marker_other = marker_other,
         } });
     }
 
+    /// How a heading of `level` is written: underlined if it is an h1 or h2 that holds a line
+    /// break, which a `#` heading can't; else with `#` marks. `after` is the HTML after its tag.
+    fn tagOpenHeading(output: *const Output, level: u3, after: []const u8) Heading {
+        std.debug.assert(level >= 1);
+        std.debug.assert(level <= 6);
+        if (level <= 2) {
+            const end_tag = if (level == 1) "</h1" else "</h2";
+            const heading_end = std.ascii.findIgnoreCase(after, end_tag) orelse after.len;
+            if (std.ascii.findIgnoreCase(after[0..heading_end], "<br") != null) {
+                return .{ .setext = .{ .level = level, .text_count = output.text_count } };
+            }
+        }
+        return .{ .atx_starting = level };
+    }
+
+    /// An underlined heading's text would join the text above it, so a blank line comes
+    /// first, unless nothing is above it, or a link is open, whose text a blank line would end.
+    fn tagOpenHeadingSpacing(output: *Output) void {
+        if (output.heading != .setext) return;
+        if (output.at_start) return;
+        if (output.itemStarting()) return;
+        if (output.markIndex(.link) != null) return;
+        output.blankLine();
+    }
+
     /// Whether a list opening now takes the other marker: one of its kind just closed at its
     /// depth.
-    fn tagOpenListMarkerOther(output: *const Output, ordered: bool) bool {
+    fn tagOpenListMarkerOther(output: *const Output, kind: ListKind) bool {
         const closed = output.list_closed orelse return false;
         if (closed.depth != output.list_depth) return false;
-        if (closed.ordered != ordered) return false;
+        if (closed.kind != kind) return false;
         return !closed.marker_other;
     }
 
@@ -986,7 +1049,7 @@ const Output = struct {
             output.containerPop(.list);
             output.list_closed = .{
                 .depth = output.list_depth - 1,
-                .ordered = list.ordered,
+                .kind = list.kind,
                 .marker_other = list.marker_other,
             };
         }
@@ -1046,7 +1109,7 @@ const Output = struct {
     fn writeLinePrefixList(output: *Output, list: *List) std.Io.Writer.Error!void {
         if (!list.item_starting) return output.writer.splatByteAll(' ', list.markerWidth());
         list.item_starting = false;
-        if (list.ordered) {
+        if (list.kind == .ordered) {
             const delimiter: u8 = if (list.marker_other) ')' else '.';
             return output.writer.print("{d}{c} ", .{ list.number(), delimiter });
         }
@@ -1268,25 +1331,25 @@ comptime {
     for (link_title_escapes) |byte| std.debug.assert(byte < 0x80);
 }
 
-/// What the output holds right beside a piece of text: a space (or the line's start or end),
-/// a tag's markup (or nothing), or a byte of text.
-const Next = union(enum) {
+/// What the output holds right beside a piece of text: a space (or the line's start or end), a
+/// byte of text, or something not known here: a tag's markup, nothing, or other text.
+const Neighbour = union(enum) {
     space,
-    markup,
+    unknown,
     byte: u8,
 
-    fn is(next: Next, byte: u8) bool {
+    fn is(next: Neighbour, byte: u8) bool {
         return switch (next) {
             .byte => |known| known == byte,
-            .space, .markup => false,
+            .space, .unknown => false,
         };
     }
 
     /// A letter, digit or byte past ASCII: part of a word, for `_`.
-    fn inWord(next: Next) bool {
+    fn inWord(next: Neighbour) bool {
         return switch (next) {
             .byte => |known| if (known >= 0x80) true else std.ascii.isAlphanumeric(known),
-            .space, .markup => false,
+            .space, .unknown => false,
         };
     }
 };
@@ -1294,48 +1357,48 @@ const Next = union(enum) {
 /// What the output holds right after text that `after`, the HTML, follows: a space for
 /// whitespace or the end; `[` for a link, which opens with it; markup for another tag, which
 /// writes markup or nothing; else the HTML's next byte.
-fn textNext(after: []const u8) Next {
+fn textNext(after: []const u8) Neighbour {
     if (after.len == 0) return .space;
     if (std.mem.indexOfScalar(u8, html.whitespace, after[0]) != null) return .space;
     if (after[0] != '<') return .{ .byte = after[0] };
     if (std.ascii.startsWithIgnoreCase(after, "<a ")) return .{ .byte = '[' };
     if (std.ascii.startsWithIgnoreCase(after, "<a>")) return .{ .byte = '[' };
-    return .markup;
+    return .unknown;
 }
 
 /// `_` between two word characters neither opens nor closes.
-fn textEscapesUnderscore(before: Next, after: Next) bool {
+fn textEscapesUnderscore(before: Neighbour, after: Neighbour) bool {
     if (!before.inWord()) return true;
     return !after.inWord();
 }
 
 /// `\` escapes punctuation and what markup writes; before a space or a letter it is itself.
-fn textEscapesBackslash(after: Next) bool {
+fn textEscapesBackslash(after: Neighbour) bool {
     return switch (after) {
         .space => false,
-        .markup => true,
+        .unknown => true,
         .byte => |byte| !std.ascii.isAlphanumeric(byte),
     };
 }
 
 /// `~` beside another `~`, or beside markup that could be strike's `~~`, could make strike.
-fn textEscapesTilde(before: Next, after: Next) bool {
-    if (before == .markup) return true;
-    if (after == .markup) return true;
+fn textEscapesTilde(before: Neighbour, after: Neighbour) bool {
+    if (before == .unknown) return true;
+    if (after == .unknown) return true;
     if (before.is('~')) return true;
     return after.is('~');
 }
 
 /// Whether `rest`, a word from its `&` on, starts a reference CommonMark would decode; at the
 /// word's end, whether `next` could begin one.
-fn textEscapesReference(rest: []const u8, next: Next) bool {
+fn textEscapesReference(rest: []const u8, next: Neighbour) bool {
     std.debug.assert(rest[0] == '&');
     if (rest.len == 1) {
         if (next.is('#')) return true;
         return switch (next) {
             .byte => |byte| std.ascii.isAlphanumeric(byte),
             // Text after the markup could finish the reference.
-            .markup => true,
+            .unknown => true,
             .space => false,
         };
     }
@@ -1366,20 +1429,6 @@ fn textEscapeIndex(word: []const u8) ?u32 {
     if (marker == '.') return @intCast(digit_count);
     if (marker == ')') return @intCast(digit_count);
     return null;
-}
-
-/// How a heading of `level` is written: underlined if it is an h1 or h2 that holds a line break,
-/// which a `#` heading can't; else with `#` marks. `after` is the HTML after its tag;
-/// `text_count` is `Output`'s now.
-fn tagOpenHeading(level: u3, after: []const u8, text_count: u32) Output.Heading {
-    if (level <= 2) {
-        const end_tag = if (level == 1) "</h1" else "</h2";
-        const heading_end = std.ascii.findIgnoreCase(after, end_tag) orelse after.len;
-        if (std.ascii.findIgnoreCase(after[0..heading_end], "<br") != null) {
-            return .{ .setext = .{ .level = level, .text_count = text_count } };
-        }
-    }
-    return .{ .atx_starting = level };
 }
 
 /// The first number of an `<ol>`: its `start`, if that is a number of at most 9 digits, as
@@ -1983,6 +2032,13 @@ test "writeHtml writes an h1 or h2 that holds a line break underlined" {
     // With no text it is a `#` heading; a blank line in it only ends the line.
     try expectMarkdown("<h1><br></h1><h2><br></h2>", "#\n\n##");
     try expectMarkdown("<h2>a<br><br>b</h2>", "a\nb\n---");
+    // Inside a link, no blank line, which would end the link's text.
+    try expectMarkdown("<a href=\"https://z.example\">t<h2>a<br>b</h2></a>",
+        \\[t
+        \\a
+        \\b
+        \\---](<https://z.example>)
+    );
     // Its end is its own closing tag, not `</hr`.
     try expectMarkdown("<h2>a</hr><br>b</h2>", "a\nb\n---");
 }
@@ -2054,6 +2110,13 @@ test "writeHtml escapes typed text that CommonMark would read as inline markup" 
     try expectMarkdown("~~a~~ ~b", "\\~\\~a\\~\\~ ~b");
     // Beside markup, or a tag that writes nothing, a `~`, `&` or `!` could still join it.
     try expectMarkdown("<s>~a</s> <s>a~</s>", "~~\\~a~~ ~~a\\~~~");
+    const emoji = "<img itemtype=\"http://schema.skype.com/Emoji\" alt=\"~x\">";
+    // An emoji's alt text at a line's start is escaped as typed text is.
+    const quote = "<img itemtype=\"http://schema.skype.com/Emoji\" alt=\"&gt; q\">";
+    try expectMarkdown("<p>" ++ quote ++ "</p>", "\\> q");
+    const number = "<img itemtype=\"http://schema.skype.com/Emoji\" alt=\"1. q\">";
+    try expectMarkdown("<p>" ++ number ++ "</p>", "1\\. q");
+    try expectMarkdown("<s>" ++ emoji ++ "</s>", "~~\\~x~~");
     try expectMarkdown("a~<span></span>~b", "a\\~\\~b");
     try expectMarkdown("&amp;<span></span>copy;", "\\&copy;");
     try expectMarkdown("!<span></span><a href=\"https://z.example\">t</a>",
@@ -2070,6 +2133,10 @@ test "writeHtml escapes a line's start after a line break inside a mark or link"
     try expectMarkdown("<p><i>a<br>&gt; b</i></p>", "_a\n\\> b_");
     try expectMarkdown("<p><i>a<br># b</i></p>", "_a\n\\# b_");
     try expectMarkdown("<p><i>a<br>1. b</i></p>", "_a\n1\\. b_");
+    // A mark that closes after the line break writes its closer on the line before.
+    try expectMarkdown("<p><b>a<br></b>- x</p>", "**a**\n\\- x");
+    try expectMarkdown("<p><b>a<br></b>&gt; x</p>", "**a**\n\\> x");
+    try expectMarkdown("<p><b>a<br></b>1. x</p>", "**a**\n1\\. x");
     try expectMarkdown("<a href=\"https://z.example\">x<br>- y</a>",
         \\[x
         \\\- y](<https://z.example>)
