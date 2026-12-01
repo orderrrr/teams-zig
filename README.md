@@ -4,13 +4,13 @@ A Microsoft Teams client in Zig, with no third-party dependencies.
 
 ## Install
 
-The releases page has a binary for Apple silicon Macs (macOS 15 or later). Replace `0.11.0` with the release you want.
+The releases page has a binary for Apple silicon Macs (macOS 15 or later). Replace `0.12.0` with the release you want.
 
 1. Download the binary and its checksum:
 
    ```sh
-   curl -LO https://github.com/orderrrr/teams-zig/releases/download/v0.11.0/teams-zig-0.11.0-aarch64-macos.tar.gz
-   curl -LO https://github.com/orderrrr/teams-zig/releases/download/v0.11.0/SHA256SUMS
+   curl -LO https://github.com/orderrrr/teams-zig/releases/download/v0.12.0/teams-zig-0.12.0-aarch64-macos.tar.gz
+   curl -LO https://github.com/orderrrr/teams-zig/releases/download/v0.12.0/SHA256SUMS
    ```
 
 2. Check the download:
@@ -22,7 +22,7 @@ The releases page has a binary for Apple silicon Macs (macOS 15 or later). Repla
 3. Unpack it:
 
    ```sh
-   tar -xzf teams-zig-0.11.0-aarch64-macos.tar.gz
+   tar -xzf teams-zig-0.12.0-aarch64-macos.tar.gz
    ```
 
 4. If you downloaded the file with a browser, remove the quarantine attribute. The binary is not signed by an Apple developer, so macOS stops it otherwise:
