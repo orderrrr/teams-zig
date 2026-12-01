@@ -21,8 +21,6 @@ const Example = struct {
 const Reason = enum {
     /// Read back: text that CommonMark would read as markup isn't escaped.
     c1_escapes,
-    /// Read back: a loose list's items lose the blank line between them.
-    c3_loose_lists,
     /// Read back: an ordered list's start number is lost, and lists side by side join.
     c6_list_starts,
     /// Read back: blocks inside a list item aren't indented to it.
@@ -139,9 +137,6 @@ const read_back_listed = [_]Listed{
         12, 14, 15, 37, 41, 66, 76, 123, 124, 127, 134, 347, 349, 438, 440,
         449, 453, 469, 470, 493, 593, 606,
     } },
-    .{ .reason = .c3_loose_lists, .examples = &.{
-        306, 311, 313, 314, 315, 317, 326,
-    } },
     .{ .reason = .c6_list_starts, .examples = &.{
         265, 267, 268, 271, 296, 297, 301, 302,
     } },
@@ -152,7 +147,7 @@ const read_back_listed = [_]Listed{
         81, 82, 95, 394, 405, 423, 638, 639,
     } },
     .{ .reason = .c9_empty_blocks, .examples = &.{
-        79, 129, 138, 218, 239, 240, 280, 281, 282, 283, 284, 318,
+        79, 129, 138, 218, 239, 240, 280, 281, 282, 283, 284, 315, 318,
     } },
     .{ .reason = .c10_emphasis_bugs, .examples = &.{
         418, 419, 432,

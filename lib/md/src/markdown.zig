@@ -238,6 +238,9 @@ const Output = struct {
     const List = struct {
         ordered: bool,
         item_count: u16 = 0,
+        /// An item's first block was a paragraph, as `send` writes a loose list's items: a
+        /// blank line goes before each later item, which CommonMark reads as loose.
+        loose: bool = false,
 
         /// How wide this list's marker is for its current item: `- ` or `12. `.
         fn markerWidth(list: *const List) u8 {
@@ -413,8 +416,11 @@ const Output = struct {
         if (html_tag.is("div")) return output.tagCloseBlock();
     }
 
-    /// `p` and `div` start a line.
+    /// `p` and `div` start a line. A paragraph that starts a list item makes its list loose.
     fn tagOpenBlock(output: *Output) std.Io.Writer.Error!void {
+        if (output.item_starting) {
+            output.lists[@min(output.list_depth, list_depth_limit) - 1].loose = true;
+        }
         output.block_empty = true;
         try output.endLine();
     }
@@ -699,8 +705,11 @@ const Output = struct {
     fn tagOpenItem(output: *Output) std.Io.Writer.Error!void {
         try output.endLine();
         if (output.list_depth == 0) return;
-        const shown = @min(output.list_depth, list_depth_limit);
-        output.lists[shown - 1].item_count +|= 1;
+        const list = &output.lists[@min(output.list_depth, list_depth_limit) - 1];
+        if (list.loose) {
+            if (list.item_count > 0) output.blankLine();
+        }
+        list.item_count +|= 1;
         output.item_starting = true;
     }
 
@@ -1417,6 +1426,12 @@ test "writeHtml writes bulleted and numbered lists" {
         \\after
     );
     try expectMarkdown("<ol><li>one</li><li>two<br>more</li></ol>", "1. one\n2. two\n   more");
+}
+
+test "writeHtml keeps a blank line between a loose list's items" {
+    try expectMarkdown("<ul><li><p>a</p></li><li><p>b</p></li></ul>", "- a\n\n- b");
+    try expectMarkdown("<ol><li><p>a</p></li><li><p>b</p></li></ol><p>c</p>", "1. a\n\n2. b\n\nc");
+    try expectMarkdown("<ul><li>a</li><li>b</li></ul>", "- a\n- b");
 }
 
 test "writeHtml indents nested lists by their parents' markers" {
