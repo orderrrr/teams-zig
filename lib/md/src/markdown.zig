@@ -342,7 +342,8 @@ const Output = struct {
     };
 
     /// HTML text: runs of whitespace collapse to one space, and `\r` goes with them. A word that
-    /// starts a line and would read as a Markdown block marker gets a `\` (see `textEscapeIndex`).
+    /// starts a line and would read as a Markdown block marker gets a `\` (see
+    /// `textEscapeLineStart`).
     /// `after` is the HTML after the text.
     fn text(output: *Output, run: []const u8, after: []const u8) std.Io.Writer.Error!void {
         std.debug.assert(run.len > 0);
@@ -358,8 +359,8 @@ const Output = struct {
         var words = std.mem.tokenizeAny(u8, run, html.whitespace);
         while (words.next()) |word| {
             const starts_line = output.startsLine();
-            const number_before = output.lineNumberBefore(starts_line);
-            const escape_index = textEscapeLineStart(word, number_before);
+            const digit_count_before = output.lineNumberBefore(starts_line);
+            const escape_index = textEscapeLineStart(word, digit_count_before);
             const previous = output.textPrevious(starts_line);
             try output.flush();
             // A word followed by whitespace owes a space.
@@ -374,7 +375,7 @@ const Output = struct {
             output.space_pending = space_after;
             // A number that starts the line, with its `.` or `)` to come after a tag.
             if (!space_after) {
-                output.line_number_digit_count = textRunNumberDigitCount(number_before, word);
+                output.line_number_digit_count = textRunNumberDigitCount(digit_count_before, word);
             }
         }
     }
@@ -471,8 +472,8 @@ const Output = struct {
         // as a quote.
         const starts_line = output.startsLine();
         const previous = output.textPrevious(starts_line);
-        const number_before = output.lineNumberBefore(starts_line);
-        const escape_index = textEscapeLineStart(replacement, number_before);
+        const digit_count_before = output.lineNumberBefore(starts_line);
+        const escape_index = textEscapeLineStart(replacement, digit_count_before);
         try output.flush();
         // Escaped as typed text is.
         try output.textWord(replacement, .{
@@ -1421,35 +1422,37 @@ fn textEscapesReference(rest: []const u8, next: Neighbour) bool {
 }
 
 /// Where a `\` goes in `word` so it doesn't start a block, or null: as a line's first word
-/// (`number_before` is 0), before a block marker (`textEscapeLineStartMarker`); and before
+/// (`digit_count_before` is 0), before a block marker (`textEscapeLineStartMarker`); and before
 /// the `.` or `)` that would end a numbered item's marker, whose digits may start before the
-/// word (`number_before` of them).
-fn textEscapeLineStart(word: []const u8, number_before: ?u8) ?u32 {
+/// word (`digit_count_before` of them).
+fn textEscapeLineStart(word: []const u8, digit_count_before: ?u8) ?u32 {
     std.debug.assert(word.len > 0);
-    const digit_count_before = number_before orelse return null;
+    const count_before = digit_count_before orelse return null;
+    std.debug.assert(count_before <= list_number_digits_max);
     // None before: the word starts the line.
-    if (digit_count_before == 0) {
+    if (count_before == 0) {
         if (textEscapeLineStartMarker(word)) return 0;
     }
     // A numbered item's marker: the number's digits, then `.` or `)` ending the word. A number
     // marker is short; anything longer is just text.
     const digit_count = std.mem.indexOfNone(u8, word, "0123456789") orelse return null;
-    if (digit_count_before + digit_count == 0) return null;
+    if (count_before + digit_count == 0) return null;
     if (digit_count + 1 != word.len) return null;
-    if (digit_count_before + digit_count > list_number_digits_max) return null;
+    if (count_before + digit_count > list_number_digits_max) return null;
     if (std.mem.indexOfScalar(u8, ".)", word[digit_count]) == null) return null;
     return @intCast(digit_count);
 }
 
 /// How many digits of a number that starts the line the output holds after `word`, written
-/// right after `number_before` of them: 0 unless the word is digits and the number stays a
+/// right after `digit_count_before` of them: 0 unless the word is digits and the number stays a
 /// list number's length.
-fn textRunNumberDigitCount(number_before: ?u8, word: []const u8) u8 {
+fn textRunNumberDigitCount(digit_count_before: ?u8, word: []const u8) u8 {
     std.debug.assert(word.len > 0);
-    const digit_count_before = number_before orelse return 0;
+    const count_before = digit_count_before orelse return 0;
+    std.debug.assert(count_before <= list_number_digits_max);
     if (std.mem.indexOfNone(u8, word, "0123456789") != null) return 0;
-    if (digit_count_before + word.len > list_number_digits_max) return 0;
-    return @intCast(digit_count_before + word.len);
+    if (count_before + word.len > list_number_digits_max) return 0;
+    return @intCast(count_before + word.len);
 }
 
 /// Whether `word`, starting a line, would read as a Markdown block marker other than a
