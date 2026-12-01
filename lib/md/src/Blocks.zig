@@ -6,7 +6,8 @@
 //! Raw HTML blocks are not read (the owner's D6): their lines are paragraphs, escaped later.
 //!
 //! Everything lives in fixed arrays: about 0.5 MiB, on the stack of `writeMarkdown`, which
-//! `send` calls on the main thread (8 MiB).
+//! `send` calls on the main thread (8 MiB). With `References`, `Emphasis` and the link buffer
+//! that `writeMarkdown` also holds, a message takes about 1.1 MiB of that stack.
 
 const std = @import("std");
 const link_syntax = @import("link_syntax.zig");

@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const teams_html = @import("teams_html.zig");
+const markdown = @import("markdown.zig");
 
 const spec_json = @embedFile("spec/spec-0.31.2.json");
 
@@ -18,6 +19,33 @@ const Example = struct {
 
 /// Why a listed example doesn't match: the plan's chunk that will make it match.
 const Reason = enum {
+    /// Read back: text that CommonMark would read as markup isn't escaped.
+    c1_escapes,
+    /// Read back: `<hr>` is dropped.
+    c2_rules,
+    /// Read back: a loose list's items lose the blank line between them.
+    c3_loose_lists,
+    /// Read back: a link's title is dropped.
+    c4_link_titles,
+    /// Read back: `<h4>` to `<h6>` are plain text.
+    c5_headings_4_to_6,
+    /// Read back: an ordered list's start number is lost, and lists side by side join.
+    c6_list_starts,
+    /// Read back: blocks inside a list item aren't indented to it.
+    c7_item_blocks,
+    /// Read back: a line break in a heading, or inside emphasis, splits it.
+    c8_line_breaks,
+    /// Read back: an empty item, quote, heading or code is dropped.
+    c9_empty_blocks,
+    /// Read back: emphasis crossing other emphasis or a link is rearranged.
+    c10_emphasis_bugs,
+    /// The owner's D16: `messages` collapses spaces as Teams renders them.
+    deliberate_d16_whitespace,
+    /// The owner's choice: `messages` joins marks of one kind nested in each other, which render
+    /// the same.
+    deliberate_joined_marks,
+    /// The owner's choice against link spoofing: code inside a link shows as plain text.
+    deliberate_code_in_link,
     /// The owner's D6: raw HTML is text, escaped, so no typed tag becomes markup.
     deliberate_d6_raw_html,
     /// The owner's D15: a link or image with no text stays text, as an `<a>` with no text
@@ -104,6 +132,122 @@ test "send follows the CommonMark 0.31.2 spec's examples, but for the listed one
                 example.section,
                 want.written(),
                 got.written(),
+            });
+        }
+    }
+    try std.testing.expectEqual(0, unexpected_count);
+}
+
+/// Examples whose HTML `messages` doesn't yet show as Markdown that `send` reads back the
+/// same, and why.
+const read_back_listed = [_]Listed{
+    .{ .reason = .c1_escapes, .examples = &.{
+        12,  14,  15,  37,  41,  66,  76, 123, 124, 127, 134, 347, 349, 438, 440,
+        449, 453, 469, 470, 493, 606,
+    } },
+    .{ .reason = .c2_rules, .examples = &.{
+        11, 43, 47, 50,  51,  52,  53,  54,  57,  58,  60, 61, 77, 85, 88, 92, 94,
+        96, 98, 99, 100, 101, 104, 105, 115, 234, 246,
+    } },
+    .{ .reason = .c3_loose_lists, .examples = &.{
+        306, 311, 313, 314, 315, 317, 326,
+    } },
+    .{ .reason = .c4_link_titles, .examples = &.{
+        22,  23,  32,  33,  192, 193, 194, 195, 196, 202, 217, 482, 505, 506, 509,
+        510, 527, 539, 542, 543, 553, 554, 555, 556, 557, 558, 559, 561, 572, 573,
+        576, 577, 579, 584, 585, 586, 587, 588, 589, 591, 593,
+    } },
+    .{ .reason = .c5_headings_4_to_6, .examples = &.{
+        62, 72,
+    } },
+    .{ .reason = .c6_list_starts, .examples = &.{
+        265, 267, 268, 271, 296, 297, 301, 302,
+    } },
+    .{ .reason = .c7_item_blocks, .examples = &.{
+        254, 263, 286, 287, 288, 290, 292, 293, 298, 299, 320, 321,
+    } },
+    .{ .reason = .c8_line_breaks, .examples = &.{
+        81, 82, 95, 394, 405, 423, 638, 639,
+    } },
+    .{ .reason = .c9_empty_blocks, .examples = &.{
+        79, 129, 138, 218, 239, 240, 280, 281, 282, 283, 284, 318,
+    } },
+    .{ .reason = .c10_emphasis_bugs, .examples = &.{
+        418, 419, 432,
+    } },
+    .{ .reason = .deliberate_d16_whitespace, .examples = &.{
+        13, 40, 304, 331, 332, 334, 335, 336, 337, 615, 640, 652,
+    } },
+    .{ .reason = .deliberate_joined_marks, .examples = &.{
+        369, 373, 389, 407, 408, 409, 417, 425, 426, 427, 461, 463, 464, 465,
+        466, 468,
+    } },
+    .{ .reason = .deliberate_code_in_link, .examples = &.{
+        516, 530,
+    } },
+    .{ .reason = .test_line_break_rewrite, .examples = &.{
+        39,
+    } },
+};
+
+fn readBackReason(example: u16) ?Reason {
+    for (read_back_listed) |entry| {
+        if (std.mem.indexOfScalar(u16, entry.examples, example) != null) return entry.reason;
+    }
+    return null;
+}
+
+test "messages shows send's HTML of each spec example as Markdown that send reads back the same" {
+    const allocator = std.testing.allocator;
+    const parsed = try std.json.parseFromSlice([]const Example, allocator, spec_json, .{
+        .ignore_unknown_fields = true,
+        .duplicate_field_behavior = .@"error",
+        .allocate = .alloc_always,
+        .max_value_len = null,
+        .parse_numbers = true,
+    });
+    defer parsed.deinit();
+
+    var unexpected_count: u32 = 0;
+    for (parsed.value) |example| {
+        var sent: std.Io.Writer.Allocating = .init(allocator);
+        defer sent.deinit();
+        try teams_html.writeMarkdown(&sent.writer, example.markdown, .any);
+        var shown: std.Io.Writer.Allocating = .init(allocator);
+        defer shown.deinit();
+        try markdown.writeHtml(&shown.writer, sent.written());
+        var sent_again: std.Io.Writer.Allocating = .init(allocator);
+        defer sent_again.deinit();
+        try teams_html.writeMarkdown(&sent_again.writer, shown.written(), .any);
+
+        // A blank line `messages` writes between blocks is kept by `send` (D3: spacing only).
+        var sent_blocks: std.Io.Writer.Allocating = .init(allocator);
+        defer sent_blocks.deinit();
+        try writeGot(&sent_blocks.writer, sent.written());
+        var again_blocks: std.Io.Writer.Allocating = .init(allocator);
+        defer again_blocks.deinit();
+        try writeGot(&again_blocks.writer, sent_again.written());
+        const matches = std.mem.eql(u8, sent_blocks.written(), again_blocks.written());
+        const expected_match = readBackReason(example.example) == null;
+        if (matches) {
+            if (expected_match) continue;
+        } else {
+            if (!expected_match) continue;
+        }
+        unexpected_count += 1;
+        if (matches) {
+            std.debug.print("read back {d} ({s}) matches now: take it off the list\n", .{
+                example.example,
+                example.section,
+            });
+        } else {
+            const format = "read back {d} ({s}) differs:\n  sent  {f}\n  shown {f}\n  again {f}\n";
+            std.debug.print(format, .{
+                example.example,
+                example.section,
+                std.json.fmt(sent.written(), .{}),
+                std.json.fmt(shown.written(), .{}),
+                std.json.fmt(sent_again.written(), .{}),
             });
         }
     }
