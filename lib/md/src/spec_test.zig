@@ -23,8 +23,6 @@ const Reason = enum {
     c8_line_breaks,
     /// Read back: an empty item, quote, heading or code is dropped.
     c9_empty_blocks,
-    /// Read back: emphasis crossing other emphasis or a link is rearranged.
-    c10_emphasis_bugs,
     /// The owner's D16: `messages` collapses spaces as Teams renders them.
     deliberate_d16_whitespace,
     /// The owner's choice: `messages` joins marks of one kind nested in each other, which render
@@ -128,20 +126,17 @@ test "send follows the CommonMark 0.31.2 spec's examples, but for the listed one
 /// same, and why.
 const read_back_listed = [_]Listed{
     .{ .reason = .c8_line_breaks, .examples = &.{
-        81, 82, 95, 394, 405, 423, 638, 639,
+        81, 82, 95, 394, 405, 423, 432, 638, 639,
     } },
     .{ .reason = .c9_empty_blocks, .examples = &.{
         79, 127, 129, 138, 218, 239, 240, 280, 281, 282, 283, 284, 315, 318,
-    } },
-    .{ .reason = .c10_emphasis_bugs, .examples = &.{
-        418, 419, 432,
     } },
     .{ .reason = .deliberate_d16_whitespace, .examples = &.{
         13, 40, 304, 331, 332, 334, 335, 336, 337, 615, 640, 652,
     } },
     .{ .reason = .deliberate_joined_marks, .examples = &.{
-        369, 373, 389, 407, 408, 409, 417, 425, 426, 427, 461, 463, 464, 465,
-        466, 468,
+        369, 373, 389, 407, 408, 409, 417, 418, 419, 425, 426, 427, 461, 463,
+        464, 465, 466, 468,
     } },
     .{ .reason = .deliberate_code_in_link, .examples = &.{
         516, 530,

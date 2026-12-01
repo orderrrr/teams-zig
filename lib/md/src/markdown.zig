@@ -201,6 +201,9 @@ const Output = struct {
     /// The open marks whose opener is written. The others wait for text, so markup around
     /// nothing writes nothing and spaces at its edges stay outside it.
     marks_written: std.EnumSet(Mark) = .empty,
+    /// How many tags of each mark opened inside an open mark of their kind, joined into it:
+    /// their closing tags close nothing.
+    marks_nested: std.EnumArray(Mark, u16) = .initFill(0),
     /// Bold, italic and strike closed with their opener written, innermost first, whose closers
     /// wait for what comes next: if the same mark opens again first, as in `<b>a</b><b>b</b>`,
     /// it goes on, so `**ab**` shows, not `**a****b**`, which reads back as one bold `a****b`.
@@ -439,7 +442,7 @@ const Output = struct {
             return;
         }
         if (tagMark(html_tag)) |mark| {
-            if (html_tag.closing) return output.closeMark(mark);
+            if (html_tag.closing) return output.tagMarkClose(mark);
             // No code span may overlap a link: code open around it would hide the link's real
             // `](href)`, or close inside it with a raw backtick.
             // A second link closes the first, as in a browser, which gives the text after it to
@@ -528,7 +531,11 @@ const Output = struct {
     fn tagMarkOpen(output: *Output, html_tag: *const html.Tag, mark: Mark, after: []const u8) void {
         // `tag` closes an open link before a new one opens.
         if (mark == .link) std.debug.assert(output.markIndex(.link) == null);
-        if (output.markIndex(mark) != null) return;
+        if (output.markIndex(mark) != null) {
+            // Joined into the open one; its close is ignored too.
+            output.marks_nested.getPtr(mark).* +|= 1;
+            return;
+        }
         // Inside a link, code is written as escaped text with no span: a span can end early
         // (a run as long as the capped fence (16), a look-alike `</codex>`), and what follows
         // it would be unescaped, free to fake the link's target.
@@ -578,7 +585,19 @@ const Output = struct {
         return true;
     }
 
+    /// A mark's closing tag: of one nested in an open mark of its kind, nothing.
+    fn tagMarkClose(output: *Output, mark: Mark) std.Io.Writer.Error!void {
+        const nested = output.marks_nested.getPtr(mark);
+        if (nested.* > 0) {
+            nested.* -= 1;
+            return;
+        }
+        try output.closeMark(mark);
+    }
+
     fn closeMark(output: *Output, mark: Mark) std.Io.Writer.Error!void {
+        // Closed for good, as `finish` or a new link does: any nested in it close with it.
+        output.marks_nested.set(mark, 0);
         const index = output.markIndex(mark) orelse {
             // Only open marks are ever written.
             std.debug.assert(!output.marks_written.contains(mark));
@@ -1303,6 +1322,14 @@ test "writeHtml joins two of the same mark side by side, so they read back as on
     try expectMarkdown("<code>a</code><code>b</code>", "`a``b`");
 }
 
+test "writeHtml ignores the close of a mark nested in one of its kind, as it ignored the open" {
+    try expectMarkdown("<i>foo <b>bar <i>baz</i> bim</b> bop</i>", "_foo **bar baz bim** bop_");
+    try expectMarkdown("<i><i>foo</i> bar</i>", "_foo bar_");
+    try expectMarkdown("<i>foo <a href=\"https://z.example\"><i>bar</i></a></i>",
+        \\_foo [bar](<https://z.example>)_
+    );
+}
+
 test "writeHtml closes the marks inside a mark that closes early, so markers don't cross" {
     try expectMarkdown("<b><i>a</b>c</i>", "**_a_**_c_");
     try expectMarkdown("<s><i>a</i><span></span><i></s>b</i>", "~~_a_~~_b_");
@@ -1362,16 +1389,16 @@ test "writeHtml looks for a word after an italic as messages writes the tags aft
 
 test "writeHtml marks an italic by what it writes after it, whatever the tags say" {
     // A closing tag for a mark not open, an empty mark, a mark that closed inside the italic,
-    // and an italic tag inside the italic all write nothing after it.
+    // and an italic tag inside the italic, with its close, all write nothing after it.
     try expectMarkdown("<i>a</i></b>b", "*a*b");
     try expectMarkdown("<i>a</i><b></b>b", "*a*b");
-    try expectMarkdown("<i>a<i>b</i>c</i>d", "*ab*cd");
+    try expectMarkdown("<i>a<i>b</i>c</i>d", "*abc*d");
 }
 
 test "writeHtml reads nested italic tags in one pass" {
     // An italic tag inside an italic writes nothing, so each italic is noted once, in one pass
     // over the message, not one per italic; 4,000 italics are under `italic_count_max`.
-    const item = "<i><i>a</i>b";
+    const item = "<i><i>a</i>b</i>c";
     const item_count = 4000;
     var html_buffer: [item.len * item_count]u8 = undefined;
     var html_writer = std.Io.Writer.fixed(&html_buffer);
@@ -1379,7 +1406,7 @@ test "writeHtml reads nested italic tags in one pass" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
     try writeHtml(&out.writer, &html_buffer);
-    try std.testing.expectEqual(item_count, std.mem.count(u8, out.written(), "*a*b"));
+    try std.testing.expectEqual(item_count, std.mem.count(u8, out.written(), "*ab*c"));
 }
 
 test "writeHtml writes an italic right after an emoji's text as *" {

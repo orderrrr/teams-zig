@@ -26,6 +26,7 @@ One entry per milestone. The version lives in `build.zig.zon`.
 - `messages` shows `<h4>` to `<h6>` as `####` to `######` headings; before, they were plain lines.
 - `messages` shows a link's title, as `[text](<https://…> "title")`; before, it was dropped.
 - `messages` shows a rule (`<hr>`) as `***` on its own line; before, it showed nothing. `send` reads it back as the same rule.
+- Fixed: in `messages`, a bold, italic or strike nested in one of its kind closed the outer one at its own close, so `<i>foo <b>bar <i>baz</i> bim</b> bop</i>` lost its italic after "baz". The nested close is now ignored, as its open was.
 - `messages` joins two of the same bold, italic or strike side by side, also when nested or with only tags between them, so `<b>a</b><b>b</b>` shows as `**ab**` and goes back through `send` as one bold, not as `a****b`.
 - `messages` writes italic as `*` when a word is right outside it, as in `*a*b`, since CommonMark reads no `_` inside a word; elsewhere it stays `_`. Such an italic goes back through `send` as italic. Known limits: past 4,096 italic openers in a message (an italic open across a line end opens again on each line), the rest are `_`; and where a bold ends right where such an italic starts, the markers run together (`**_a_***b*c`) and CommonMark reads no bold.
 - Fixed: in `messages`, a mark that closed before the marks inside it, as in `<b><i>a</b>c</i>`, made markers cross (`**_a**c_`). The marks inside close first and open again: `**_a_**_c_`.
