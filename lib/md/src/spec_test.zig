@@ -19,8 +19,6 @@ const Example = struct {
 
 /// Why a listed example doesn't match: the plan's chunk that will make it match.
 const Reason = enum {
-    /// Read back: text that CommonMark would read as markup isn't escaped.
-    c1_escapes,
     /// Read back: an ordered list's start number is lost, and lists side by side join.
     c6_list_starts,
     /// Read back: blocks inside a list item aren't indented to it.
@@ -133,10 +131,6 @@ test "send follows the CommonMark 0.31.2 spec's examples, but for the listed one
 /// Examples whose HTML `messages` doesn't yet show as Markdown that `send` reads back the
 /// same, and why.
 const read_back_listed = [_]Listed{
-    .{ .reason = .c1_escapes, .examples = &.{
-        12, 14, 15, 37, 41, 66, 76, 123, 124, 127, 134, 347, 349, 438, 440,
-        449, 453, 469, 470, 493, 593, 606,
-    } },
     .{ .reason = .c6_list_starts, .examples = &.{
         265, 267, 268, 271, 296, 297, 301, 302,
     } },
@@ -147,7 +141,7 @@ const read_back_listed = [_]Listed{
         81, 82, 95, 394, 405, 423, 638, 639,
     } },
     .{ .reason = .c9_empty_blocks, .examples = &.{
-        79, 129, 138, 218, 239, 240, 280, 281, 282, 283, 284, 315, 318,
+        79, 127, 129, 138, 218, 239, 240, 280, 281, 282, 283, 284, 315, 318,
     } },
     .{ .reason = .c10_emphasis_bugs, .examples = &.{
         418, 419, 432,

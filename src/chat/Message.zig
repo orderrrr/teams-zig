@@ -147,7 +147,8 @@ test "writeText renders HTML content as Markdown with entities decoded" {
     defer out.deinit();
 
     try message.writeText(&out.writer);
-    try std.testing.expectEqualStrings("fake <hello> & **bye** 'now'", out.written());
+    // `<` with text after it is escaped, so `send` reads it back as text.
+    try std.testing.expectEqualStrings("fake \\<hello> & **bye** 'now'", out.written());
 }
 
 test "writeText leaves plain Text content alone" {
@@ -207,7 +208,7 @@ test "writeText reports a failing writer instead of tripping its progress check"
     try std.testing.expectError(error.WriteFailed, message.writeText(&writer));
 }
 
-test "writeText passes unknown entities and a bare ampersand through" {
+test "writeText keeps unknown entities and a bare ampersand as text" {
     const message: Message = .{
         .id = "1",
         .message_type = "RichText/Html",
@@ -221,7 +222,8 @@ test "writeText passes unknown entities and a bare ampersand through" {
     defer out.deinit();
 
     try message.writeText(&out.writer);
-    try std.testing.expectEqualStrings("fake &copy; & done", out.written());
+    // `&copy;` is escaped, as `send` would decode it; a bare `&` needs nothing.
+    try std.testing.expectEqualStrings("fake \\&copy; & done", out.written());
 }
 
 test "writeText shows control bytes from both plain and HTML content" {
@@ -244,7 +246,8 @@ test "writeText shows control bytes from both plain and HTML content" {
     rich.content = "<p>fake\x1b[2J</p>";
     try rich.writeText(&out.writer);
 
-    try std.testing.expectEqualStrings("fake\\x1b[2Jfake\\x1b[2J", out.written());
+    // In HTML content, `[` is escaped as typed text is.
+    try std.testing.expectEqualStrings("fake\\x1b[2Jfake\\x1b\\[2J", out.written());
 }
 
 test "writeText doesn't let a dropped tag join a C1 control back together" {
@@ -262,7 +265,7 @@ test "writeText doesn't let a dropped tag join a C1 control back together" {
 
     try message.writeText(&out.writer);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "\xc2\x9b") == null);
-    try std.testing.expectEqualStrings("\\xc2\\x9b[2J", out.written());
+    try std.testing.expectEqualStrings("\\xc2\\x9b\\[2J", out.written());
 }
 
 test "writeText drops carriage returns from plain Text without joining a C1 control" {

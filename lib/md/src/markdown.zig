@@ -8,6 +8,7 @@
 const std = @import("std");
 const html = @import("html.zig");
 const writeVisible = @import("text.zig").writeVisible;
+const entities = @import("entities.zig");
 
 /// Writes `content`, a message's HTML, as Markdown. Blank lines at both ends are left out, and no
 /// final line break is written.
@@ -30,8 +31,8 @@ pub fn writeHtml(writer: *std.Io.Writer, content: []const u8) std.Io.Writer.Erro
 fn writeHtmlTo(output: *Output, content: []const u8) std.Io.Writer.Error!void {
     var reader: html.Reader = .{ .rest = content };
     while (reader.next()) |token| switch (token) {
-        .text => |run| try output.text(run),
-        .entity => |replacement| try output.entity(replacement),
+        .text => |run| try output.text(run, reader.rest),
+        .entity => |replacement| try output.entity(replacement, reader.rest),
         .tag => |tag| try output.tag(&tag, reader.rest),
     };
     try output.finish();
@@ -225,10 +226,14 @@ const Output = struct {
     item_starting: bool = false,
     /// The next line starts a heading of this level (1 to 3).
     heading_starting: ?u3 = null,
+    /// A heading is open, so a word of only `#` in it is escaped (`textEscapes`).
+    in_heading: bool = false,
     /// Inside `<pre>`: text is written as it is, line by line, inside a fence.
     code_block: ?CodeBlock = null,
 
     const CodeBlock = struct {
+        /// How many backticks fence it: more than any run inside it.
+        fence_ticks: u8,
         /// The current line holds code.
         line_has_text: bool = false,
         /// No text yet, so a newline right after `<pre>` is dropped, as in HTML.
@@ -264,7 +269,8 @@ const Output = struct {
 
     /// HTML text: runs of whitespace collapse to one space, and `\r` goes with them. A word that
     /// starts a line and would read as a Markdown block marker gets a `\` (see `textEscapeIndex`).
-    fn text(output: *Output, run: []const u8) std.Io.Writer.Error!void {
+    /// `after` is the HTML after the text.
+    fn text(output: *Output, run: []const u8, after: []const u8) std.Io.Writer.Error!void {
         std.debug.assert(run.len > 0);
         if (output.code_block != null) return output.textCode(run);
         if (std.mem.indexOfScalar(u8, html.whitespace, run[0]) != null) output.space_pending = true;
@@ -272,35 +278,70 @@ const Output = struct {
         while (words.next()) |word| {
             const escape_index = if (output.startsLine()) textEscapeIndex(word) else null;
             try output.flush();
-            if (escape_index) |index| {
-                // The split falls before an ASCII marker byte, so no control character forms
-                // across it.
-                try output.textWord(word[0..index]);
-                try output.writer.writeByte('\\');
-                try output.textWord(word[index..]);
-            } else {
-                try output.textWord(word);
-            }
-            output.wroteText();
             // A word followed by whitespace owes a space.
-            output.space_pending = words.index < run.len;
+            const space_after = words.index < run.len;
+            const next = if (space_after) null else textNext(after);
+            try output.textWord(word, .{ .next = next, .escape_index = escape_index });
+            output.wroteText();
+            output.space_pending = space_after;
         }
     }
 
-    /// Writes part of a word. Inside a link, each byte of `link_text_escapes` gets a `\`, so the
-    /// text can't end the link early, fake another one (`[fake](https://fake.example)`) or hide
-    /// the real target in a code span or raw HTML.
-    fn textWord(output: *Output, word: []const u8) std.Io.Writer.Error!void {
-        if (output.markIndex(.link) == null) return writeVisible(output.writer, word);
-        var rest = word;
-        while (std.mem.indexOfAny(u8, rest, link_text_escapes)) |index| {
-            // The split falls before an ASCII byte, so no control character forms across it.
-            try writeVisible(output.writer, rest[0..index]);
+    /// Writes a word with a `\` before each byte that CommonMark would read as markup there
+    /// (`textEscapes`). Each split falls before an ASCII byte, so no control character forms
+    /// across it.
+    fn textWord(output: *Output, word: []const u8, around: TextAround) std.Io.Writer.Error!void {
+        std.debug.assert(word.len <= std.math.maxInt(u32));
+        var start: u32 = 0;
+        var index: u32 = 0;
+        while (index < word.len) : (index += 1) {
+            const marker = if (around.escape_index) |escape_index| escape_index == index else false;
+            if (!marker) {
+                if (!output.textEscapes(word, index, around.next)) continue;
+            }
+            try writeVisible(output.writer, word[start..index]);
             try output.writer.writeByte('\\');
-            try output.writer.writeByte(rest[index]);
-            rest = rest[index + 1 ..];
+            start = index;
         }
-        try writeVisible(output.writer, rest);
+        try writeVisible(output.writer, word[start..]);
+    }
+
+    /// What is around a word: `next`, the byte the output holds right after it, null for a
+    /// space (see `textNext`); and `escape_index`, a byte to escape as the line's first block
+    /// marker (`textEscapeIndex`).
+    const TextAround = struct {
+        next: ?u8,
+        escape_index: ?u32 = null,
+    };
+
+    /// Whether `word[index]` needs a `\` to read as text. Inside a link, each byte of
+    /// `link_text_escapes` does, so the text can't end the link early, fake another one or hide
+    /// the real target. Anywhere, a byte does that would open or close emphasis, code, a link or
+    /// image, an autolink or tag, or a reference, or escape what follows it. Inside code, none.
+    fn textEscapes(output: *const Output, word: []const u8, index: u32, next: ?u8) bool {
+        const byte = word[index];
+        if (byte >= 0x80) return false;
+        if (output.markIndex(.code) != null) return false;
+        if (output.markIndex(.link) != null) {
+            if (std.mem.indexOfScalar(u8, link_text_escapes, byte) != null) return true;
+        }
+        const before: ?u8 = if (index > 0) word[index - 1] else null;
+        const after: ?u8 = if (index + 1 < word.len) word[index + 1] else next;
+        return switch (byte) {
+            '*', '`', '[' => true,
+            '_' => !(textWordByte(before) and textWordByte(after)),
+            // Before a space, `<` opens nothing.
+            '<' => after != null,
+            // Before a space or a letter, `\` is itself.
+            '\\' => if (after) |byte_after| !std.ascii.isAlphanumeric(byte_after) else false,
+            '&' => textEscapesReference(word[index..], next),
+            '~' => before == '~' or after == '~',
+            '!' => after == '[',
+            // A heading's word of only `#` could close it.
+            '#' => output.in_heading and index == 0 and
+                std.mem.indexOfNone(u8, word, "#") == null,
+            else => false,
+        };
     }
 
     /// Brackets and `)` end or start a link; a backtick opens a code span and `<` raw HTML,
@@ -312,8 +353,13 @@ const Output = struct {
         for (link_text_escapes) |byte| std.debug.assert(byte < 0x80);
     }
 
-    /// A decoded entity. `&nbsp;` counts as whitespace; the rest are text.
-    fn entity(output: *Output, replacement: []const u8) std.Io.Writer.Error!void {
+    /// A decoded entity. `&nbsp;` counts as whitespace; the rest are text. `after` is the HTML
+    /// after it.
+    fn entity(
+        output: *Output,
+        replacement: []const u8,
+        after: []const u8,
+    ) std.Io.Writer.Error!void {
         if (output.code_block != null) {
             try output.writer.writeAll(replacement);
             output.wroteCode();
@@ -330,8 +376,8 @@ const Output = struct {
         if (starts_line) {
             if (std.mem.eql(u8, replacement, ">")) try output.writer.writeByte('\\');
         }
-        // Inside a link, `<` gets its `\` here, like typed text.
-        try output.textWord(replacement);
+        // Escaped as typed text is.
+        try output.textWord(replacement, .{ .next = textNext(after) });
         output.wroteText();
     }
 
@@ -375,15 +421,20 @@ const Output = struct {
             return output.tagMarkOpen(html_tag, mark, after);
         }
         if (html_tag.closing) return output.tagClose(html_tag);
-        return output.tagOpen(html_tag);
+        return output.tagOpen(html_tag, after);
     }
 
-    fn tagOpen(output: *Output, html_tag: *const html.Tag) std.Io.Writer.Error!void {
+    /// `after` is the HTML after the tag.
+    fn tagOpen(
+        output: *Output,
+        html_tag: *const html.Tag,
+        after: []const u8,
+    ) std.Io.Writer.Error!void {
         if (html_tag.is("pre")) {
             // Inside a link, a code block is plain escaped text: its fence could end early and
             // turn the link's `](href)` into a fence's info string.
             if (output.markIndex(.link) != null) return;
-            return output.tagOpenCodeBlock();
+            return output.tagOpenCodeBlock(after);
         }
         if (html_tag.is("br")) return output.tagOpenLineBreak();
         if (html_tag.is("hr")) return output.tagOpenRule();
@@ -391,6 +442,7 @@ const Output = struct {
         if (headingLevel(html_tag)) |level| {
             try output.endLine();
             output.heading_starting = level;
+            output.in_heading = true;
             return;
         }
         if (html_tag.is("blockquote")) return output.tagOpenQuote();
@@ -403,6 +455,7 @@ const Output = struct {
 
     fn tagClose(output: *Output, html_tag: *const html.Tag) std.Io.Writer.Error!void {
         if (headingLevel(html_tag) != null) {
+            output.in_heading = false;
             try output.endLine();
             // An empty heading marks nothing after it.
             output.heading_starting = null;
@@ -462,7 +515,7 @@ const Output = struct {
                 output.link_href = html_tag.attribute("href") orelse "";
                 output.link_title = html_tag.attribute("title");
             },
-            .code => output.code_ticks = tagMarkOpenCodeTicks(after),
+            .code => output.code_ticks = codeTicks(after, "</code"),
             .bold, .italic, .strike => {},
         }
     }
@@ -611,7 +664,7 @@ const Output = struct {
         } else {
             try output.flush();
             // Through `textWord`, so inside a link its brackets can't make a nested link.
-            try output.textWord("[image]");
+            try output.textWord("[image]", .{ .next = 0 });
         }
         output.wroteText();
     }
@@ -620,21 +673,25 @@ const Output = struct {
     fn tagOpenImageAlt(output: *Output, alt: []const u8) std.Io.Writer.Error!void {
         var reader: html.Reader = .{ .rest = alt };
         while (reader.nextInValue()) |token| switch (token) {
-            .text => |run| try output.textWord(run),
-            // Entities decode to `&`, `<`, `>`, quotes or a space; inside a link, `<` gets a `\`.
-            .entity => |replacement| try output.textWord(replacement),
+            // What follows the alt text is unknown: some markup, or nothing.
+            .text => |run| try output.textWord(run, .{ .next = 0 }),
+            .entity => |replacement| try output.textWord(replacement, .{ .next = 0 }),
         };
     }
 
     /// A code block starts on its own line with a fence; its text follows on the next.
-    fn tagOpenCodeBlock(output: *Output) std.Io.Writer.Error!void {
+    /// `after` is the HTML after the `<pre>`.
+    fn tagOpenCodeBlock(output: *Output, after: []const u8) std.Io.Writer.Error!void {
         // `tagOpen` writes a `<pre>` inside a link as text, so no fence opens inside one.
         std.debug.assert(output.markIndex(.link) == null);
         try output.endLine();
         try output.flush();
-        try output.writer.writeAll("```\n");
+        // A fence is at least three backticks, and longer than any run inside it.
+        const fence_ticks = @max(3, codeTicks(after, "</pre"));
+        try output.writer.splatByteAll('`', fence_ticks);
+        try output.writer.writeByte('\n');
         try output.writeLinePrefix();
-        output.code_block = .{};
+        output.code_block = .{ .fence_ticks = fence_ticks };
     }
 
     fn closeCodeBlock(output: *Output) std.Io.Writer.Error!void {
@@ -642,7 +699,7 @@ const Output = struct {
             try output.writer.writeByte('\n');
             try output.writeLinePrefix();
         }
-        try output.writer.writeAll("```");
+        try output.writer.splatByteAll('`', output.code_block.?.fence_ticks);
         output.code_block = null;
         output.line_has_text = true;
         try output.endLine();
@@ -935,6 +992,38 @@ comptime {
     for (link_title_escapes) |byte| std.debug.assert(byte < 0x80);
 }
 
+/// The byte the output holds right after text that `after`, the HTML, follows: null for a space
+/// or the end; `[` for a link, which opens with it; 0 for another tag, which writes markup or
+/// nothing; else the HTML's next byte.
+fn textNext(after: []const u8) ?u8 {
+    if (after.len == 0) return null;
+    if (std.mem.indexOfScalar(u8, html.whitespace, after[0]) != null) return null;
+    if (after[0] != '<') return after[0];
+    if (std.ascii.startsWithIgnoreCase(after, "<a ")) return '[';
+    if (std.ascii.startsWithIgnoreCase(after, "<a>")) return '[';
+    return 0;
+}
+
+/// Whether `byte`, beside a `_`, is part of a word, so the `_` neither opens nor closes.
+fn textWordByte(byte: ?u8) bool {
+    const known = byte orelse return false;
+    if (known >= 0x80) return true;
+    return std.ascii.isAlphanumeric(known);
+}
+
+/// Whether `rest`, a word from its `&` on, starts a reference CommonMark would decode; at the
+/// word's end, whether `next` could begin one.
+fn textEscapesReference(rest: []const u8, next: ?u8) bool {
+    std.debug.assert(rest[0] == '&');
+    if (rest.len == 1) {
+        const byte = next orelse return false;
+        if (byte == '#') return true;
+        return std.ascii.isAlphanumeric(byte);
+    }
+    var buffer: [4]u8 = undefined;
+    return entities.referenceAt(rest, &buffer) != null;
+}
+
 /// Where a `\` goes so that `word`, starting a line, reads as text rather than a Markdown block
 /// marker; null if it can't read as one. Catches quotes (`>`), fences (`` ``` ``, `~~~`),
 /// headings, bullets, rules and underlines (a word of one repeated `#`, `-`, `*`, `+`, `_` or
@@ -969,11 +1058,11 @@ fn headingLevel(tag: *const html.Tag) ?u3 {
     return null;
 }
 
-/// The backticks fencing code that starts `after`, the HTML after its `<code>`: one more than
-/// the longest run before its `</code>`, or the end. No entity decodes to a backtick, so the raw
-/// HTML holds them all.
-fn tagMarkOpenCodeTicks(after: []const u8) u8 {
-    const code_end = std.ascii.findIgnoreCase(after, "</code") orelse after.len;
+/// The backticks fencing code that starts `after`, the HTML after its `<code>` or `<pre>`: one
+/// more than the longest run before `end_tag`, or the end. No entity decodes to a backtick, so
+/// the raw HTML holds them all.
+fn codeTicks(after: []const u8, end_tag: []const u8) u8 {
+    const code_end = std.ascii.findIgnoreCase(after, end_tag) orelse after.len;
     // Nobody types a longer run; past it, the code shows ambiguous, nothing worse.
     const run_ticks_limit = code_ticks_max - 1;
     var run_ticks_max: u8 = 0;
@@ -1037,14 +1126,14 @@ test "writeHtml trims blank lines and spaces at both ends and at line starts" {
 }
 
 test "writeHtml keeps control bytes escaped where a byte was dropped" {
-    try expectMarkdown("<p>\xc2\r\x9b[2J</p>", "\\xc2 \\x9b[2J");
-    try expectMarkdown("<p>\xc2\n\x9b[2J</p>", "\\xc2 \\x9b[2J");
-    try expectMarkdown("<p>\xc2<br>\x9b[2J</p>", "\\xc2\n\\x9b[2J");
-    try expectMarkdown("<p>fake\x1b[2J</p>", "fake\\x1b[2J");
+    try expectMarkdown("<p>\xc2\r\x9b[2J</p>", "\\xc2 \\x9b\\[2J");
+    try expectMarkdown("<p>\xc2\n\x9b[2J</p>", "\\xc2 \\x9b\\[2J");
+    try expectMarkdown("<p>\xc2<br>\x9b[2J</p>", "\\xc2\n\\x9b\\[2J");
+    try expectMarkdown("<p>fake\x1b[2J</p>", "fake\\x1b\\[2J");
 }
 
 test "writeHtml decodes entities and drops unknown tags" {
-    try expectMarkdown("<span>fake &lt;b&gt; &amp; &#39;x&#39;</span><zz>", "fake <b> & 'x'");
+    try expectMarkdown("<span>fake &lt;b&gt; &amp; &#39;x&#39;</span><zz>", "fake \\<b> & 'x'");
 }
 
 test "writeHtml writes bold, italic, strike and code markers" {
@@ -1242,10 +1331,10 @@ test "writeHtml writes code inside a link as escaped text, with no code span to 
     );
     const codex = "<a href=\"https://real.example\"><code>x</codex> ` y</code></a> " ++
         "` ](https://fake.example)";
-    try expectMarkdown(codex, "[x \\` y](<https://real.example>) ` ](https://fake.example)");
+    try expectMarkdown(codex, "[x \\` y](<https://real.example>) \\` ](https://fake.example)");
     const attribute = "<a href=\"https://real.example\"><code>x<span title=\"</code\">` y" ++
         "</code></a> ` ](https://fake.example)";
-    try expectMarkdown(attribute, "[x\\` y](<https://real.example>) ` ](https://fake.example)");
+    try expectMarkdown(attribute, "[x\\` y](<https://real.example>) \\` ](https://fake.example)");
 }
 
 test "writeHtml ends code before a link opens, so no code span overlaps the link" {
@@ -1257,11 +1346,11 @@ test "writeHtml ends code before a link opens, so no code span overlaps the link
     // fake target.
     try expectMarkdown(
         ended_early,
-        "`q `` [click](<https://real.example>) ` ](https://fake.example)",
+        "`q `` [click](<https://real.example>) \\` ](https://fake.example)",
     );
     const around = "[<code>c<a href=\"https://real.example\">x</a> z</code>]" ++
         "(https://fake.example)";
-    try expectMarkdown(around, "[`c`[x](<https://real.example>) z](https://fake.example)");
+    try expectMarkdown(around, "\\[`c`[x](<https://real.example>) z](https://fake.example)");
 }
 
 test "writeHtml writes a code block inside a link as escaped text, with no fence" {
@@ -1276,7 +1365,7 @@ test "writeHtml writes a code block inside a link as escaped text, with no fence
 test "writeHtml escapes backticks, < and its own [image] in link text" {
     // Each could open a code span, raw HTML or a nested link that swallows the real target.
     const backtick = "<a href=\"https://real.example\">shown `</a> ` ](https://fake.example)";
-    try expectMarkdown(backtick, "[shown \\`](<https://real.example>) ` ](https://fake.example)");
+    try expectMarkdown(backtick, "[shown \\`](<https://real.example>) \\` ](https://fake.example)");
     const html_open = "<a href=\"https://real.example\">shown &lt;x y=\"</a>" ++
         "\"&gt;](https://fake.example)";
     try expectMarkdown(
@@ -1295,19 +1384,20 @@ test "writeHtml escapes an emoji's alt text inside a link too" {
 
 test "writeHtml writes a link's target in angle brackets, so nothing in it can change the link" {
     // A space, `&nbsp;` or a line break would make a bare target invalid, so a typed
-    // `[click]: …` line could supply a fake one; a `)` would end it early.
+    // `[click]: …` line could supply a fake one (it is escaped as well); a `)` would end it
+    // early.
     const fake_definition = "<p>[click]: https://fake.example</p>";
     try expectMarkdown(
         "<p><a href=\"https://real.example/a b\">click</a></p>" ++ fake_definition,
-        "[click](<https://real.example/a b>)\n[click]: https://fake.example",
+        "[click](<https://real.example/a b>)\n\\[click]: https://fake.example",
     );
     try expectMarkdown(
         "<p><a href=\"https://real.example/a&nbsp;b\">click</a></p>" ++ fake_definition,
-        "[click](<https://real.example/a b>)\n[click]: https://fake.example",
+        "[click](<https://real.example/a b>)\n\\[click]: https://fake.example",
     );
     try expectMarkdown(
         "<p><a href=\"https://real.example/a\r\n\tb\">click</a></p>" ++ fake_definition,
-        "[click](<https://real.example/ab>)\n[click]: https://fake.example",
+        "[click](<https://real.example/ab>)\n\\[click]: https://fake.example",
     );
     try expectMarkdown(
         "<a href=\"https://real.example/a) [x](https://fake.example\">click</a>",
@@ -1358,11 +1448,13 @@ test "writeHtml ends a tag where a browser does, so no text after it is lost" {
 }
 
 test "writeHtml writes a link's title in quotes, escaped so nothing in it ends it early" {
-    try expectMarkdown("<a href=\"https://z.example\" title=\"say &quot;hi&quot; \\ &amp;amp;\">x</a>",
+    const quoted = "<a href=\"https://z.example\" title=\"say &quot;hi&quot; \\ &amp;amp;\">x</a>";
+    try expectMarkdown(quoted,
         \\[x](<https://z.example> "say \"hi\" \\ \&amp;")
     );
     // A line break in a title is a reference, so a quote's `>` can't land inside it.
-    try expectMarkdown("<blockquote><a href=\"https://z.example\" title=\"a\nb\">x</a></blockquote>",
+    const broken = "<a href=\"https://z.example\" title=\"a\nb\">x</a>";
+    try expectMarkdown("<blockquote>" ++ broken ++ "</blockquote>",
         \\> [x](<https://z.example> "a&#10;b")
     );
     try expectMarkdown("<a href=\"https://z.example\" title=\"\">x</a>",
@@ -1502,8 +1594,8 @@ test "writeHtml writes an emoji as its alt text and other images as [image]" {
     try expectMarkdown("fake " ++ emoji ++ " done", "fake " ++ smile ++ " done");
 
     const pasted = "<p>see<img itemtype=\"http://schema.skype.com/AMSImage\" src=\"x\"></p>";
-    try expectMarkdown(pasted, "see[image]");
-    try expectMarkdown("<img itemtype=\"x/Emoji\" alt=\"\x1b[2J\">", "\\x1b[2J");
+    try expectMarkdown(pasted, "see\\[image]");
+    try expectMarkdown("<img itemtype=\"x/Emoji\" alt=\"\x1b[2J\">", "\\x1b\\[2J");
 }
 
 test "writeHtml forgets an empty heading or list item" {
@@ -1525,12 +1617,37 @@ test "writeHtml escapes typed text that would start a Markdown block" {
         \\3\) fake
     );
     try expectMarkdown("<p>```fake</p><p>~~~</p><p>---</p><p>===</p><p>## fake</p>",
-        \\\```fake
-        \\\~~~
+        \\\`\`\`fake
+        \\\~\~\~
         \\\---
         \\\===
         \\\## fake
     );
+}
+
+test "writeHtml escapes typed text that CommonMark would read as inline markup" {
+    try expectMarkdown("*a* `b` [c](d) **", "\\*a\\* \\`b\\` \\[c](d) \\*\\*");
+    // `_` inside a word is text; at a word's edge it could open or close.
+    try expectMarkdown("snake_case _a_", "snake_case \\_a\\_");
+    // `<` with text right after it could open an autolink or tag.
+    try expectMarkdown("a &lt; b &lt;br/&gt; &lt;x@y.z&gt;", "a < b \\<br/> \\<x@y.z>");
+    // `\` before punctuation or markup would escape it; before a letter it is text.
+    try expectMarkdown("C:\\path \\* \\<i>x</i>", "C:\\path \\\\\\* \\\\_x_");
+    // `&` that would start a reference.
+    try expectMarkdown("Tom &amp; Jerry &amp;copy; &amp;#169;", "Tom & Jerry \\&copy; \\&#169;");
+    try expectMarkdown("~~a~~ ~b", "\\~\\~a\\~\\~ ~b");
+    // `!` right before a link would make it an image.
+    try expectMarkdown("see!<a href=\"https://z.example\">x</a> hi!",
+        \\see\![x](<https://z.example>) hi!
+    );
+}
+
+test "writeHtml escapes a heading's last word of #, which would close it" {
+    try expectMarkdown("<h2>foo ##</h2><h1>C# #1</h1>", "## foo \\##\n# C# #1");
+}
+
+test "writeHtml fences a code block with more backticks than any run inside it" {
+    try expectMarkdown("<pre>a\n```\n````b</pre>", "`````\na\n```\n````b\n`````");
 }
 
 test "writeHtml escapes after a line's prefix, and only at a line's start" {
@@ -1539,7 +1656,7 @@ test "writeHtml escapes after a line's prefix, and only at a line's start" {
         \\
         \\> \- fake
     );
-    try expectMarkdown("<p>fake # - 1. &gt; ```</p>", "fake # - 1. > ```");
+    try expectMarkdown("<p>fake # - 1. &gt; ```</p>", "fake # - 1. > \\`\\`\\`");
     try expectMarkdown("<p><b># fake</b></p>", "**# fake**");
     try expectMarkdown("<p>#fake -fake 1.5 1.fake</p>", "#fake -fake 1.5 1.fake");
     // CommonMark reads at most nine digits as a list number.
