@@ -91,13 +91,13 @@ const MarkdownBlocks = struct {
                 },
                 .paragraph => |lines| {
                     if (out.blocks.definitionLineCount(lines) == lines.count) {
-                        blank_pending = blank_pending or block.blank_before;
+                        if (block.blank_before) blank_pending = true;
                         continue;
                     }
                 },
                 else => {},
             }
-            blank_pending = blank_pending or block.blank_before;
+            if (block.blank_before) blank_pending = true;
             if (blank_pending) {
                 if (!container_start) try out.writer.writeAll("<p>&nbsp;</p>");
             }
@@ -263,8 +263,8 @@ fn writeInline(
 /// What decides a paragraph's links beyond its text.
 const LinkContext = struct {
     link_policy: LinkPolicy,
-    /// The message's link reference definitions; null for none.
-    references: ?*const References = null,
+    /// The message's link reference definitions.
+    references: *const References,
 };
 
 /// Reads the line's marker runs into `emphasis` and pairs them: the text of each link or image
@@ -518,7 +518,6 @@ const Inline = struct {
         std.debug.assert(link.close < link.end);
         std.debug.assert(std.mem.indexOfScalar(u8, ")]", state.line[link.end - 1]) != null);
 
-        var tags_dropped: TagsDropped = .{ .out = state.writer };
         var text_state: Inline = .{
             .writer = state.writer,
             .line = state.line,
@@ -528,9 +527,11 @@ const Inline = struct {
             .emphasis = state.emphasis,
             .link_policy = state.link_policy,
             .run_next = state.run_next,
-            .in_anchor = state.in_anchor or link.kept,
+            .in_anchor = state.in_anchor,
         };
         if (link.kept) {
+            text_state.in_anchor = true;
+            var tags_dropped: TagsDropped = .{ .out = state.writer };
             // An image's text is its alt text, which is plain.
             if (link.image) text_state.writer = &tags_dropped.writer;
             if (state.in_anchor) {
@@ -743,7 +744,7 @@ fn linksFind(
 const LinksFind = struct {
     line: []const u8,
     link_policy: LinkPolicy,
-    references: ?*const References,
+    references: *const References,
     links: *[link_count_max]Link,
     links_count: u32 = 0,
     /// The `[` and `![` still open, outermost first.
@@ -855,7 +856,7 @@ const LinksFind = struct {
 fn linksFindReference(
     line: []const u8,
     brackets: LinkBrackets,
-    references: ?*const References,
+    references: *const References,
 ) ?Link {
     std.debug.assert(brackets.close > brackets.open);
     std.debug.assert(line[brackets.open] == '[');
@@ -880,7 +881,7 @@ fn linksFindReference(
         const text_end = link_syntax.labelEnd(line, brackets.open) orelse return null;
         if (text_end != after) return null;
     }
-    const definition = (references orelse return null).find(label) orelse return null;
+    const definition = references.find(label) orelse return null;
     return .{
         .open = brackets.open,
         .close = brackets.close,
@@ -956,7 +957,10 @@ const Autolink = struct {
     /// Whether `send` writes it as a link, by `link_policy`: an email address always is.
     fn kept(autolink: Autolink, text: []const u8, link_policy: LinkPolicy) bool {
         return switch (link_policy) {
-            .web => autolink.email or addressAllowed(autolink.address(text)),
+            .web => {
+                if (autolink.email) return true;
+                return addressAllowed(autolink.address(text));
+            },
             .any => true,
         };
     }
@@ -1160,11 +1164,15 @@ test {
     _ = @import("char_class.zig");
 }
 
+/// Web links and no link reference definitions, for tests of `writeInline` alone.
+const context_web: LinkContext = .{ .link_policy = .web, .references = &references_none };
+const references_none: References = .{};
+
 fn expectInline(line: []const u8, expected_html: []const u8) !void {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
-    try writeInline(&out.writer, line, &.{ .link_policy = .web });
+    try writeInline(&out.writer, line, &context_web);
     try std.testing.expectEqualStrings(expected_html, out.written());
 }
 
@@ -1172,7 +1180,7 @@ fn expectInline(line: []const u8, expected_html: []const u8) !void {
 fn expectInlineRoundTrip(line: []const u8, shown: []const u8) !void {
     var html: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html.deinit();
-    try writeInline(&html.writer, line, &.{ .link_policy = .web });
+    try writeInline(&html.writer, line, &context_web);
 
     var back: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer back.deinit();
@@ -1590,7 +1598,7 @@ test "writeInline writes links past its count limit as text" {
     };
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
-    try writeInline(&out.writer, &line, &.{ .link_policy = .web });
+    try writeInline(&out.writer, &line, &context_web);
     try std.testing.expectEqual(link_count_max, std.mem.count(u8, out.written(), "<a href="));
     try std.testing.expect(std.mem.endsWith(u8, out.written(), "</a>" ++ link));
 }
@@ -1603,7 +1611,7 @@ fn expectHtmlRoundTrip(html_in: []const u8) !void {
 
     var html_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html_out.deinit();
-    try writeInline(&html_out.writer, shown.written(), &.{ .link_policy = .web });
+    try writeInline(&html_out.writer, shown.written(), &context_web);
     try std.testing.expectEqualStrings(html_in, html_out.written());
 }
 
@@ -1615,7 +1623,7 @@ fn expectMarkdownRoundTrip(html_in: []const u8, html_expected: []const u8) !void
 
     var html_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html_out.deinit();
-    try writeInline(&html_out.writer, shown.written(), &.{ .link_policy = .web });
+    try writeInline(&html_out.writer, shown.written(), &context_web);
     try std.testing.expectEqualStrings(html_expected, html_out.written());
 }
 
@@ -1927,7 +1935,7 @@ test "a random link messages shows goes back through send to the same address" {
 
         var html_out_buffer: [2 * round_trip_html_buffer_size]u8 = undefined;
         var html_out: std.Io.Writer = .fixed(&html_out_buffer);
-        try writeInline(&html_out, shown.buffered(), &.{ .link_policy = .web });
+        try writeInline(&html_out, shown.buffered(), &context_web);
 
         // The text may come back with marks for its `*`, `_` and `~`; the address may not change.
         try std.testing.expect(std.mem.startsWith(u8, html_out.buffered(), link_start.buffered()));

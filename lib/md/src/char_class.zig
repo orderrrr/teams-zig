@@ -36,8 +36,9 @@ pub fn classBefore(text: []const u8, index: u32) Class {
         if (text[start] & 0xC0 != 0x80) break;
         start -= 1;
     }
-    if (start + link_syntax.charLen(text[start..index]) != index) return .other;
-    return classOfChar(text[start..index]);
+    const char = link_syntax.charAt(text[start..index]);
+    if (start + char.len != index) return .other;
+    return classOfChar(char);
 }
 
 /// The class of the character that starts at `text[index]`; the text's end counts as a space.
@@ -45,13 +46,12 @@ pub fn classBefore(text: []const u8, index: u32) Class {
 pub fn classAfter(text: []const u8, index: u32) Class {
     std.debug.assert(index <= text.len);
     if (index == text.len) return .whitespace;
-    return classOfChar(text[index..][0..link_syntax.charLen(text[index..])]);
+    return classOfChar(link_syntax.charAt(text[index..]));
 }
 
-/// The class of `char`, one character, or a byte that starts none, which is other.
-fn classOfChar(char: []const u8) Class {
-    const code = std.unicode.utf8Decode(char) catch return .other;
-    return classOf(code);
+/// The class of `char`; a byte that starts no character is other.
+fn classOfChar(char: link_syntax.Char) Class {
+    return classOf(char.code orelse return .other);
 }
 
 const categories_txt = @embedFile("spec/DerivedGeneralCategory.txt");
@@ -92,7 +92,7 @@ fn rangesParse() []const Range {
         // Unicode's file holds only hexadecimal code points.
         const low = std.fmt.parseInt(u21, bounds.next().?, 16) catch unreachable;
         const high_text = bounds.next() orelse codes;
-        // As above.
+        // Unicode's file holds only hexadecimal code points.
         const high = std.fmt.parseInt(u21, high_text, 16) catch unreachable;
         // The file lists each category apart; sorted in place by code point as they come.
         var index = count;
@@ -152,4 +152,7 @@ test "classBefore and classAfter read the character on each side, the text's end
     // A byte that starts or ends no valid UTF-8 character is other.
     try std.testing.expectEqual(.other, classAfter("\x80", 0));
     try std.testing.expectEqual(.other, classBefore("\x80", 1));
+    // A stray byte that would be Latin-1 is no character either.
+    try std.testing.expectEqual(.other, classAfter("\xA0", 0));
+    try std.testing.expectEqual(.other, classBefore("x\xD7", 2));
 }

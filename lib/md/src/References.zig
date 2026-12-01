@@ -111,12 +111,13 @@ fn labelNormalize(label: []const u8, buffer: *[label_normal_size_max]u8) []const
             normal.writeByte(' ') catch unreachable;
             space_pending = false;
         }
-        const char = label[index..][0..link_syntax.charLen(label[index..])];
-        // A byte that starts no valid character is U+FFFD here, which no folding maps.
-        const code = std.unicode.utf8Decode(char) catch std.unicode.replacement_character;
+        const char = link_syntax.charAt(label[index..]);
+        const bytes = label[index..][0..char.len];
+        // A byte that starts no character folds to nothing, so it matches only itself.
+        const folded = if (char.code) |code| case_fold.fold(code) else null;
         // A folding is at most `growth_max` times its character's length, so all fits.
-        normal.writeAll(case_fold.fold(code) orelse char) catch unreachable;
-        index += @intCast(char.len);
+        normal.writeAll(folded orelse bytes) catch unreachable;
+        index += char.len;
     }
     return normal.buffered();
 }
@@ -142,4 +143,13 @@ test "find matches labels by Unicode case folding" {
     const greek = references.find("\u{03B1}\u{03B3}\u{03C9}").?;
     try std.testing.expectEqualStrings("/greek", greek.url);
     try std.testing.expectEqualStrings("/sharp", references.find("SS").?.url);
+}
+
+test "find matches a byte that starts no character only to itself" {
+    var blocks: Blocks = undefined;
+    blocks.read("[\xDF]: /stray\n");
+    var references: References = undefined;
+    references.read(&blocks);
+    try std.testing.expectEqual(null, references.find("ss"));
+    try std.testing.expectEqualStrings("/stray", references.find("\xDF").?.url);
 }

@@ -193,21 +193,27 @@ pub fn labelEnd(text: []const u8, start: u32) ?u32 {
             index += len;
         } else {
             char_count += 1;
-            index += charLen(text[index..]);
+            index += charAt(text[index..]).len;
         }
         if (char_count > label_len_max) return null;
     }
     return null;
 }
 
-/// How many bytes the UTF-8 character at the start of `text` takes; 1 for a byte that starts
-/// no valid one.
-pub fn charLen(text: []const u8) u3 {
+/// A UTF-8 character at the start of a text: how many bytes it takes, and its code point; a
+/// byte that starts no valid character is one byte with no code point.
+pub const Char = struct {
+    len: u3,
+    code: ?u21,
+};
+
+pub fn charAt(text: []const u8) Char {
     std.debug.assert(text.len > 0);
-    const len = std.unicode.utf8ByteSequenceLength(text[0]) catch return 1;
-    if (len > text.len) return 1;
-    _ = std.unicode.utf8Decode(text[0..len]) catch return 1;
-    return len;
+    const invalid: Char = .{ .len = 1, .code = null };
+    const len = std.unicode.utf8ByteSequenceLength(text[0]) catch return invalid;
+    if (len > text.len) return invalid;
+    const code = std.unicode.utf8Decode(text[0..len]) catch return invalid;
+    return .{ .len = len, .code = code };
 }
 
 test "definitionAt reads a link reference definition as CommonMark does" {
