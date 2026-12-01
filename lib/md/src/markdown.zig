@@ -380,6 +380,7 @@ const Output = struct {
             return output.tagOpenCodeBlock();
         }
         if (html_tag.is("br")) return output.tagOpenLineBreak();
+        if (html_tag.is("hr")) return output.tagOpenRule();
         if (html_tag.is("img")) return output.tagOpenImage(html_tag);
         if (headingLevel(html_tag)) |level| {
             try output.endLine();
@@ -738,6 +739,18 @@ const Output = struct {
         output.blankLine();
     }
 
+    /// A rule, `***`, on its own line. Unlike `---`, it can follow text straight away, as no
+    /// text above turns it into a heading, and it can't start a list item.
+    fn tagOpenRule(output: *Output) std.Io.Writer.Error!void {
+        // Inside a link, a rule is nothing: its own line would split the link's text.
+        if (output.markIndex(.link) != null) return;
+        try output.endLine();
+        try output.flushSpacing();
+        try output.writer.writeAll("***");
+        output.wroteText();
+        try output.endLine();
+    }
+
     fn blankLine(output: *Output) void {
         output.breaks_pending = .{ .blank = output.quote_depth };
         output.space_pending = false;
@@ -1043,8 +1056,12 @@ test "writeHtml looks for a word after an italic only on its own line" {
 }
 
 test "writeHtml looks past a tag it writes nothing for when it looks for a word after an italic" {
-    // `<hr>` writes nothing, and a code block inside a link is text: neither ends the line.
-    try expectMarkdown("<i>a</i><hr>b", "*a*b");
+    // `<span>` writes nothing, and a rule or code block inside a link is text: none ends the
+    // line.
+    try expectMarkdown("<i>a</i><span>b</span>", "*a*b");
+    try expectMarkdown("<a href=\"https://z.example\"><i>a</i><hr>b</a>",
+        \\[*a*b](<https://z.example>)
+    );
     try expectMarkdown("<a href=\"https://z.example\"><i>a</i><pre>b</pre></a>",
         \\[*a*b](<https://z.example>)
     );
@@ -1399,6 +1416,12 @@ test "writeHtml keeps control bytes escaped in code blocks and closes an unclose
 test "writeHtml writes headings on their own lines" {
     const headings = "fake<h2>Fake heading</h2><p>after</p><h3>Small</h3>";
     try expectMarkdown(headings, "fake\n## Fake heading\nafter\n### Small");
+}
+
+test "writeHtml writes a rule as ***, which no text above can turn into a heading" {
+    try expectMarkdown("<p>fake</p><hr><p>after</p>", "fake\n***\nafter");
+    try expectMarkdown("<hr><hr>", "***\n***");
+    try expectMarkdown("<blockquote><hr></blockquote><p>after</p>", "> ***\n\nafter");
 }
 
 test "writeHtml writes an emoji as its alt text and other images as [image]" {

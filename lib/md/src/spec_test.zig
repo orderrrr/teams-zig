@@ -21,8 +21,6 @@ const Example = struct {
 const Reason = enum {
     /// Read back: text that CommonMark would read as markup isn't escaped.
     c1_escapes,
-    /// Read back: `<hr>` is dropped.
-    c2_rules,
     /// Read back: a loose list's items lose the blank line between them.
     c3_loose_lists,
     /// Read back: a link's title is dropped.
@@ -142,20 +140,16 @@ test "send follows the CommonMark 0.31.2 spec's examples, but for the listed one
 /// same, and why.
 const read_back_listed = [_]Listed{
     .{ .reason = .c1_escapes, .examples = &.{
-        12,  14,  15,  37,  41,  66,  76, 123, 124, 127, 134, 347, 349, 438, 440,
+        12, 14, 15, 37, 41, 66, 76, 123, 124, 127, 134, 347, 349, 438, 440,
         449, 453, 469, 470, 493, 606,
-    } },
-    .{ .reason = .c2_rules, .examples = &.{
-        11, 43, 47, 50,  51,  52,  53,  54,  57,  58,  60, 61, 77, 85, 88, 92, 94,
-        96, 98, 99, 100, 101, 104, 105, 115, 234, 246,
     } },
     .{ .reason = .c3_loose_lists, .examples = &.{
         306, 311, 313, 314, 315, 317, 326,
     } },
     .{ .reason = .c4_link_titles, .examples = &.{
-        22,  23,  32,  33,  192, 193, 194, 195, 196, 202, 217, 482, 505, 506, 509,
-        510, 527, 539, 542, 543, 553, 554, 555, 556, 557, 558, 559, 561, 572, 573,
-        576, 577, 579, 584, 585, 586, 587, 588, 589, 591, 593,
+        22, 23, 32, 33, 192, 193, 194, 195, 196, 202, 217, 482, 505, 506, 509,
+        510, 527, 539, 542, 543, 553, 554, 555, 556, 557, 558, 559, 561, 572,
+        573, 576, 577, 579, 584, 585, 586, 587, 588, 589, 591, 593,
     } },
     .{ .reason = .c5_headings_4_to_6, .examples = &.{
         62, 72,
