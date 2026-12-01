@@ -226,6 +226,9 @@ const Output = struct {
     item_starting: bool = false,
     /// The next line starts a heading of this level (1 to 3).
     heading_starting: ?u3 = null,
+    /// The list that just closed, with nothing written since: a list of its kind opening at its
+    /// depth takes the other marker.
+    list_closed: ?ListClosed = null,
     /// A heading is open, so a word of only `#` in it is escaped (`textEscapes`).
     in_heading: bool = false,
     /// Inside `<pre>`: text is written as it is, line by line, inside a fence.
@@ -240,8 +243,18 @@ const Output = struct {
         empty: bool = true,
     };
 
+    const ListClosed = struct {
+        depth: u8,
+        ordered: bool,
+        marker_other: bool,
+    };
+
     const List = struct {
         ordered: bool,
+        /// An ordered list's first number.
+        start: u32 = 1,
+        /// Its marker is `*` or `)`, not `-` or `.`, to part it from a list just before.
+        marker_other: bool = false,
         item_count: u16 = 0,
         /// An item's first block was a paragraph, as `send` writes a loose list's items: a
         /// blank line goes before each later item, which CommonMark reads as loose.
@@ -250,9 +263,16 @@ const Output = struct {
         /// How wide this list's marker is for its current item: `- ` or `12. `.
         fn markerWidth(list: *const List) u8 {
             if (!list.ordered) return 2;
-            // A u16 has at most 5 digits.
-            const digit_count: u8 = @intCast(std.fmt.count("{d}", .{list.item_count}));
+            // A number of at most 10 digits.
+            const digit_count: u8 = @intCast(std.fmt.count("{d}", .{list.number()}));
             return digit_count + 2;
+        }
+
+        /// The current item's number: the start, then one more for each item.
+        fn number(list: *const List) u64 {
+            std.debug.assert(list.ordered);
+            if (list.item_count == 0) return list.start;
+            return @as(u64, list.start) + list.item_count - 1;
         }
     };
 
@@ -389,6 +409,7 @@ const Output = struct {
     }
 
     fn wroteText(output: *Output) void {
+        output.list_closed = null;
         output.line_has_text = true;
         output.block_empty = false;
     }
@@ -446,8 +467,10 @@ const Output = struct {
             return;
         }
         if (html_tag.is("blockquote")) return output.tagOpenQuote();
-        if (html_tag.is("ul")) return output.tagOpenList(false);
-        if (html_tag.is("ol")) return output.tagOpenList(true);
+        if (html_tag.is("ul")) return output.tagOpenList(.{ .ordered = false });
+        if (html_tag.is("ol")) {
+            return output.tagOpenList(.{ .ordered = true, .start = listStart(html_tag) });
+        }
         if (html_tag.is("li")) return output.tagOpenItem();
         if (html_tag.is("p")) return output.tagOpenBlock();
         if (html_tag.is("div")) return output.tagOpenBlock();
@@ -737,11 +760,18 @@ const Output = struct {
 
     /// Lists start on their own line; the outermost ends with a blank line, since Markdown
     /// would otherwise carry its last item on into the next line.
-    fn tagOpenList(output: *Output, ordered: bool) std.Io.Writer.Error!void {
+    /// A list right after one of the same kind at its depth, with nothing written between,
+    /// takes the other marker, so CommonMark reads two lists, not one.
+    fn tagOpenList(output: *Output, opened: List) std.Io.Writer.Error!void {
         try output.endListLine();
-        if (output.list_depth < list_depth_limit) {
-            output.lists[output.list_depth] = .{ .ordered = ordered };
+        var list = opened;
+        if (output.list_closed) |closed| {
+            if (closed.depth == output.list_depth) {
+                if (closed.ordered == list.ordered) list.marker_other = !closed.marker_other;
+            }
         }
+        output.list_closed = null;
+        if (output.list_depth < list_depth_limit) output.lists[output.list_depth] = list;
         output.list_depth +|= 1;
     }
 
@@ -749,6 +779,14 @@ const Output = struct {
         try output.endListLine();
         if (output.list_depth == 0) return;
         output.list_depth -= 1;
+        if (output.list_depth < list_depth_limit) {
+            const list = output.lists[output.list_depth];
+            output.list_closed = .{
+                .depth = output.list_depth,
+                .ordered = list.ordered,
+                .marker_other = list.marker_other,
+            };
+        }
         if (output.list_depth == 0) output.blankLine();
     }
 
@@ -800,8 +838,11 @@ const Output = struct {
         const inner = &output.lists[list_depth - 1];
         if (!output.item_starting) return output.writer.splatByteAll(' ', inner.markerWidth());
         output.item_starting = false;
-        if (inner.ordered) return output.writer.print("{d}. ", .{inner.item_count});
-        try output.writer.writeAll("- ");
+        if (inner.ordered) {
+            const delimiter: u8 = if (inner.marker_other) ')' else '.';
+            return output.writer.print("{d}{c} ", .{ inner.number(), delimiter });
+        }
+        try output.writer.writeAll(if (inner.marker_other) "* " else "- ");
     }
 
     /// Closes what the HTML left open: a code block, then marks, newest first.
@@ -1047,6 +1088,16 @@ fn textEscapeIndex(word: []const u8) ?u32 {
     if (marker == '.') return @intCast(digit_count);
     if (marker == ')') return @intCast(digit_count);
     return null;
+}
+
+/// The first number of an `<ol>`: its `start`, if that is a number of at most 9 digits, as
+/// CommonMark allows; else 1.
+fn listStart(tag: *const html.Tag) u32 {
+    const start = tag.attribute("start") orelse return 1;
+    if (start.len == 0) return 1;
+    if (start.len > 9) return 1;
+    // At most 9 digits fit a u32.
+    return std.fmt.parseInt(u32, start, 10) catch 1;
 }
 
 /// The Markdown level of `h1` to `h6`, or null for any other tag.
@@ -1518,6 +1569,22 @@ test "writeHtml writes bulleted and numbered lists" {
         \\after
     );
     try expectMarkdown("<ol><li>one</li><li>two<br>more</li></ol>", "1. one\n2. two\n   more");
+}
+
+test "writeHtml keeps an ordered list's first number" {
+    try expectMarkdown("<ol start=\"3\"><li>a</li><li>b</li></ol>", "3. a\n4. b");
+    try expectMarkdown("<ol start=\"0\"><li>a</li></ol>", "0. a");
+    try expectMarkdown("<ol start=\"123456789\"><li>a</li></ol>", "123456789. a");
+    // A start that isn't a number of at most 9 digits is 1.
+    const unread = "<ol start=\"x\"><li>a</li></ol><ol start=\"1234567890\"><li>b</li></ol>";
+    try expectMarkdown(unread, "1. a\n\n1) b");
+}
+
+test "writeHtml keeps two lists side by side apart, with another bullet or delimiter" {
+    const three = "<ul><li>a</li></ul><ul><li>b</li></ul><ul><li>c</li></ul>";
+    try expectMarkdown(three, "- a\n\n* b\n\n- c");
+    try expectMarkdown("<ol><li>a</li></ol><ol start=\"3\"><li>b</li></ol>", "1. a\n\n3) b");
+    try expectMarkdown("<ul><li>a</li></ul><p>b</p><ul><li>c</li></ul>", "- a\n\nb\n- c");
 }
 
 test "writeHtml keeps a blank line between a loose list's items" {
