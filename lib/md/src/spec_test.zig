@@ -19,8 +19,6 @@ const Example = struct {
 
 /// Why a listed example doesn't match: the plan's chunk that will make it match.
 const Reason = enum {
-    /// Read back: blocks inside a list item aren't indented to it.
-    c7_item_blocks,
     /// Read back: a line break in a heading, or inside emphasis, splits it.
     c8_line_breaks,
     /// Read back: an empty item, quote, heading or code is dropped.
@@ -129,9 +127,6 @@ test "send follows the CommonMark 0.31.2 spec's examples, but for the listed one
 /// Examples whose HTML `messages` doesn't yet show as Markdown that `send` reads back the
 /// same, and why.
 const read_back_listed = [_]Listed{
-    .{ .reason = .c7_item_blocks, .examples = &.{
-        254, 263, 286, 287, 288, 290, 292, 293, 298, 299, 320, 321,
-    } },
     .{ .reason = .c8_line_breaks, .examples = &.{
         81, 82, 95, 394, 405, 423, 638, 639,
     } },

@@ -184,10 +184,13 @@ const Output = struct {
     at_start: bool = true,
     /// The current line holds text.
     line_has_text: bool = false,
-    /// Line breaks owed before the next text: a new line, or a blank line, which holds the quotes
-    /// open when it was owed. A quote that opens after it doesn't prefix it, so the blank line
-    /// before a quote stays outside it.
-    breaks_pending: union(enum) { none, line, blank: u8 } = .none,
+    /// Line breaks owed before the next text: a new line, or a blank line, which holds the
+    /// containers open when it was owed. A quote that opens after it doesn't prefix it, so the
+    /// blank line before a quote stays outside it. After a quote ends, a blank line is owed only
+    /// before text, which would else carry the quote on: a block that can't do so, such as a
+    /// list item, a fence, a rule or a heading, needs only a new line, which keeps a tight list
+    /// tight.
+    breaks_pending: union(enum) { none, line, blank: u8, after_quote: u8 } = .none,
     /// A space owed before the next text on this line, from collapsed whitespace.
     space_pending: bool = false,
     /// The latest paragraph or div opened has held no text yet.
@@ -218,12 +221,11 @@ const Output = struct {
     code_ticks: u8 = 1,
     /// How many quotes are open; lines show at most `quote_depth_limit` of them.
     quote_depth: u8 = 0,
-    /// The open lists, outermost first; only the first `list_depth_limit` are kept.
-    lists: [list_depth_limit]List = undefined,
-    /// How many lists are open, counting those deeper than `list_depth_limit`.
+    /// How many lists are open; lines show at most `list_depth_limit` of them.
     list_depth: u8 = 0,
-    /// The next line starts a list item, so it gets the item's marker.
-    item_starting: bool = false,
+    /// The quotes and lists shown, outermost first: a line's prefix is theirs, in this order.
+    containers: [container_count_max]Container = undefined,
+    container_count: u8 = 0,
     /// The next line starts a heading of this level (1 to 3).
     heading_starting: ?u3 = null,
     /// The list that just closed, with nothing written since: a list of its kind opening at its
@@ -243,6 +245,11 @@ const Output = struct {
         empty: bool = true,
     };
 
+    const Container = union(enum) {
+        quote,
+        list: List,
+    };
+
     const ListClosed = struct {
         depth: u8,
         ordered: bool,
@@ -256,6 +263,8 @@ const Output = struct {
         /// Its marker is `*` or `)`, not `-` or `.`, to part it from a list just before.
         marker_other: bool = false,
         item_count: u16 = 0,
+        /// The next line starts an item, so it gets the item's marker.
+        item_starting: bool = false,
         /// An item's first block was a paragraph, as `send` writes a loose list's items: a
         /// blank line goes before each later item, which CommonMark reads as loose.
         loose: bool = false,
@@ -462,6 +471,7 @@ const Output = struct {
         if (html_tag.is("img")) return output.tagOpenImage(html_tag);
         if (headingLevel(html_tag)) |level| {
             try output.endLine();
+            output.afterQuoteLine();
             output.heading_starting = level;
             output.in_heading = true;
             return;
@@ -494,8 +504,13 @@ const Output = struct {
 
     /// `p` and `div` start a line. A paragraph that starts a list item makes its list loose.
     fn tagOpenBlock(output: *Output) std.Io.Writer.Error!void {
-        if (output.item_starting) {
-            output.lists[@min(output.list_depth, list_depth_limit) - 1].loose = true;
+        if (output.container_count > 0) {
+            switch (output.containers[output.container_count - 1]) {
+                .list => |*list| if (list.item_starting) {
+                    list.loose = true;
+                },
+                .quote => {},
+            }
         }
         output.block_empty = true;
         try output.endLine();
@@ -667,13 +682,68 @@ const Output = struct {
     fn tagOpenQuote(output: *Output) std.Io.Writer.Error!void {
         try output.endLine();
         output.quote_depth +|= 1;
+        if (output.quote_depth <= quote_depth_limit) output.containerPush(.quote);
     }
 
     fn tagCloseQuote(output: *Output) std.Io.Writer.Error!void {
         try output.endLine();
         if (output.quote_depth == 0) return;
+        if (output.quote_depth <= quote_depth_limit) output.containerPop(.quote);
         output.quote_depth -= 1;
-        output.blankLine();
+        output.breaks_pending = .{ .after_quote = output.container_count };
+        output.space_pending = false;
+    }
+
+    /// The block opening now can't carry a quote that just ended on, so a new line is enough.
+    fn afterQuoteLine(output: *Output) void {
+        switch (output.breaks_pending) {
+            .after_quote => output.breaks_pending = .line,
+            .none, .line, .blank => {},
+        }
+    }
+
+    /// A list item starts on the next line, which can't carry a quote on either.
+    fn itemStarting(output: *const Output) bool {
+        for (output.containers[0..output.container_count]) |container| switch (container) {
+            .list => |list| if (list.item_starting) return true,
+            .quote => {},
+        };
+        return false;
+    }
+
+    fn containerPush(output: *Output, container: Container) void {
+        std.debug.assert(output.container_count < container_count_max);
+        output.containers[output.container_count] = container;
+        output.container_count += 1;
+    }
+
+    /// Takes the innermost container of `kind` out: the last one opened, unless the HTML closes
+    /// tags out of order.
+    fn containerPop(output: *Output, kind: std.meta.Tag(Container)) void {
+        var index = output.container_count;
+        while (index > 0) {
+            index -= 1;
+            if (output.containers[index] != kind) continue;
+            const shown = output.containers[0..output.container_count];
+            std.mem.copyForwards(Container, shown[index..], shown[index + 1 ..]);
+            output.container_count -= 1;
+            return;
+        }
+        // Each container kept was pushed when its tag opened.
+        unreachable;
+    }
+
+    /// The innermost list shown, or null if none is.
+    fn listInner(output: *Output) ?*List {
+        var index = output.container_count;
+        while (index > 0) {
+            index -= 1;
+            switch (output.containers[index]) {
+                .list => |*list| return list,
+                .quote => {},
+            }
+        }
+        return null;
     }
 
     /// An emoji is its `alt` text, which holds the emoji itself; any other image is `[image]`.
@@ -708,6 +778,7 @@ const Output = struct {
         // `tagOpen` writes a `<pre>` inside a link as text, so no fence opens inside one.
         std.debug.assert(output.markIndex(.link) == null);
         try output.endLine();
+        output.afterQuoteLine();
         try output.flush();
         // A fence is at least three backticks, and longer than any run inside it.
         const fence_ticks = @max(3, codeTicks(after, "</pre"));
@@ -761,9 +832,11 @@ const Output = struct {
     /// Lists start on their own line; the outermost ends with a blank line, since Markdown
     /// would otherwise carry its last item on into the next line.
     /// A list right after one of the same kind at its depth, with nothing written between,
-    /// takes the other marker, so CommonMark reads two lists, not one.
+    /// takes the other marker, so CommonMark reads two lists, not one. An outer item that is
+    /// starting keeps its marker for the list's first line; an item that held nothing leaves
+    /// no marker, as its list is gone when the next line starts.
     fn tagOpenList(output: *Output, opened: List) std.Io.Writer.Error!void {
-        try output.endListLine();
+        try output.endLine();
         var list = opened;
         if (output.list_closed) |closed| {
             if (closed.depth == output.list_depth) {
@@ -771,48 +844,44 @@ const Output = struct {
             }
         }
         output.list_closed = null;
-        if (output.list_depth < list_depth_limit) output.lists[output.list_depth] = list;
         output.list_depth +|= 1;
+        if (output.list_depth <= list_depth_limit) output.containerPush(.{ .list = list });
     }
 
     fn tagCloseList(output: *Output) std.Io.Writer.Error!void {
-        try output.endListLine();
+        try output.endLine();
         if (output.list_depth == 0) return;
-        output.list_depth -= 1;
-        if (output.list_depth < list_depth_limit) {
-            const list = output.lists[output.list_depth];
+        if (output.list_depth <= list_depth_limit) {
+            const list = output.listInner().?.*;
+            output.containerPop(.list);
             output.list_closed = .{
-                .depth = output.list_depth,
+                .depth = output.list_depth - 1,
                 .ordered = list.ordered,
                 .marker_other = list.marker_other,
             };
         }
+        output.list_depth -= 1;
         if (output.list_depth == 0) output.blankLine();
-    }
-
-    /// Ends the line before a list starts or ends. An item that held nothing leaves no marker
-    /// for the line after its list.
-    fn endListLine(output: *Output) std.Io.Writer.Error!void {
-        try output.endLine();
-        output.item_starting = false;
     }
 
     fn tagOpenItem(output: *Output) std.Io.Writer.Error!void {
         try output.endLine();
-        if (output.list_depth == 0) return;
-        const list = &output.lists[@min(output.list_depth, list_depth_limit) - 1];
+        const list = output.listInner() orelse return;
         if (list.loose) {
             if (list.item_count > 0) output.blankLine();
         }
         list.item_count +|= 1;
-        output.item_starting = true;
+        list.item_starting = true;
     }
 
-    /// Writes the start of a line: `> ` for each quote shown, then the list indent, with the
-    /// item's marker on an item's first line, then a heading's `#` marks.
+    /// Writes the start of a line: for each container shown, in nesting order, `> ` for a quote,
+    /// and for a list its item's marker on the item's first line, else its indent; then a
+    /// heading's `#` marks.
     fn writeLinePrefix(output: *Output) std.Io.Writer.Error!void {
-        try output.writeQuotes(output.quote_depth, "> ");
-        try output.writeLinePrefixList();
+        for (output.containers[0..output.container_count]) |*container| switch (container.*) {
+            .quote => try output.writer.writeAll("> "),
+            .list => |*list| try output.writeLinePrefixList(list),
+        };
         if (output.heading_starting) |level| {
             std.debug.assert(level >= 1);
             try output.writer.splatByteAll('#', level);
@@ -821,28 +890,33 @@ const Output = struct {
         }
     }
 
-    /// Writes `> ` for each quote shown, with `last` for the innermost.
-    fn writeQuotes(output: *Output, depth: u8, last: []const u8) std.Io.Writer.Error!void {
-        const quote_depth = @min(depth, quote_depth_limit);
-        if (quote_depth == 0) return;
-        try output.writer.splatBytesAll("> ", quote_depth - 1);
-        try output.writer.writeAll(last);
+    /// Writes a blank line's prefix: the containers among the first `count` shown, up to the
+    /// innermost quote, which is a bare `>`; nothing if no quote is among them.
+    fn writeBlankLinePrefix(output: *Output, count: u8) std.Io.Writer.Error!void {
+        const shown = output.containers[0..@min(count, output.container_count)];
+        var quote_end: u8 = 0;
+        for (shown, 1..) |container, end| {
+            if (container == .quote) quote_end = @intCast(end);
+        }
+        if (quote_end == 0) return;
+        const quote_last = quote_end - 1;
+        for (shown[0..quote_last]) |*container| switch (container.*) {
+            .quote => try output.writer.writeAll("> "),
+            .list => |*list| try output.writer.splatByteAll(' ', list.markerWidth()),
+        };
+        try output.writer.writeByte('>');
     }
 
-    fn writeLinePrefixList(output: *Output) std.Io.Writer.Error!void {
-        const list_depth = @min(output.list_depth, list_depth_limit);
-        if (list_depth == 0) return;
-        for (output.lists[0 .. list_depth - 1]) |*outer| {
-            try output.writer.splatByteAll(' ', outer.markerWidth());
+    /// A list's part of a line's prefix: its item's marker on the item's first line, else its
+    /// indent.
+    fn writeLinePrefixList(output: *Output, list: *List) std.Io.Writer.Error!void {
+        if (!list.item_starting) return output.writer.splatByteAll(' ', list.markerWidth());
+        list.item_starting = false;
+        if (list.ordered) {
+            const delimiter: u8 = if (list.marker_other) ')' else '.';
+            return output.writer.print("{d}{c} ", .{ list.number(), delimiter });
         }
-        const inner = &output.lists[list_depth - 1];
-        if (!output.item_starting) return output.writer.splatByteAll(' ', inner.markerWidth());
-        output.item_starting = false;
-        if (inner.ordered) {
-            const delimiter: u8 = if (inner.marker_other) ')' else '.';
-            return output.writer.print("{d}{c} ", .{ inner.number(), delimiter });
-        }
-        try output.writer.writeAll(if (inner.marker_other) "* " else "- ");
+        try output.writer.writeAll(if (list.marker_other) "* " else "- ");
     }
 
     /// Closes what the HTML left open: a code block, then marks, newest first.
@@ -868,6 +942,7 @@ const Output = struct {
         // Inside a link, a rule is nothing: its own line would split the link's text.
         if (output.markIndex(.link) != null) return;
         try output.endLine();
+        output.afterQuoteLine();
         try output.flushSpacing();
         try output.writer.writeAll("***");
         output.wroteText();
@@ -875,7 +950,7 @@ const Output = struct {
     }
 
     fn blankLine(output: *Output) void {
-        output.breaks_pending = .{ .blank = output.quote_depth };
+        output.breaks_pending = .{ .blank = output.container_count };
         output.space_pending = false;
     }
 
@@ -894,11 +969,21 @@ const Output = struct {
                 output.breaks_pending = .none;
                 return output.writeLinePrefix();
             },
-            .blank => |blank_quote_depth| {
-                // A blank line inside quotes holds only them, the last as a bare `>`.
-                const depth = @min(blank_quote_depth, output.quote_depth);
+            .after_quote => |container_count| {
+                if (output.itemStarting()) {
+                    try output.writer.writeByte('\n');
+                    output.breaks_pending = .none;
+                    return output.writeLinePrefix();
+                }
                 try output.writer.writeByte('\n');
-                try output.writeQuotes(depth, ">");
+                try output.writeBlankLinePrefix(container_count);
+                try output.writer.writeByte('\n');
+                output.breaks_pending = .none;
+                return output.writeLinePrefix();
+            },
+            .blank => |blank_container_count| {
+                try output.writer.writeByte('\n');
+                try output.writeBlankLinePrefix(blank_container_count);
                 try output.writer.writeByte('\n');
                 output.breaks_pending = .none;
                 return output.writeLinePrefix();
@@ -1143,6 +1228,9 @@ const quote_depth_limit = 8;
 
 /// Deeper lists are shown at this depth.
 const list_depth_limit = 8;
+
+/// The most containers shown: quotes and lists, each up to its limit.
+const container_count_max = quote_depth_limit + list_depth_limit;
 
 fn expectMarkdown(content: []const u8, expected: []const u8) !void {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
@@ -1599,6 +1687,21 @@ test "writeHtml indents nested lists by their parents' markers" {
         \\   - inner
         \\2. two
     );
+}
+
+test "writeHtml writes the blocks inside a list item at its indent, in nesting order" {
+    const quote_in_item = "<ul><li>a<blockquote><p>b</p></blockquote></li><li>c</li></ul>";
+    // A list item after a quote can't carry the quote on, so no blank line loosens the list.
+    try expectMarkdown(quote_in_item, "- a\n  > b\n- c");
+    try expectMarkdown("<ul><li><ul><li>foo</li></ul></li></ul>", "- - foo");
+    const lists = "<ol><li><ul><li><ol start=\"2\"><li>foo</li></ol></li></ul></li></ol>";
+    try expectMarkdown(lists, "1. - 2. foo");
+    const quotes = "<blockquote><ol><li><blockquote><p>a<br>b</p></blockquote></li></ol>" ++
+        "</blockquote>";
+    try expectMarkdown(quotes, "> 1. > a\n>    > b");
+    // A blank line inside a quote in an item keeps the item's indent and the quote's `>`.
+    const blank = "<ul><li><blockquote><p>a</p><p>&nbsp;</p><p>b</p></blockquote></li></ul>";
+    try expectMarkdown(blank, "- > a\n  >\n  > b");
 }
 
 test "writeHtml quotes a list inside a quote" {
