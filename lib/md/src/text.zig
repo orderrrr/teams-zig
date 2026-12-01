@@ -1,6 +1,7 @@
 //! Writing text that came from other people to a terminal.
 
 const std = @import("std");
+const utf8 = @import("utf8.zig");
 
 /// Writes `bytes`, showing control characters as `\xNN` so text from the service can't send
 /// terminal escape sequences (retitling the window, writing the clipboard, redrawing earlier
@@ -40,7 +41,7 @@ pub fn nextControl(bytes: []const u8) ?Control {
         const control_len = nextControlLen(rest);
         std.debug.assert(control_len <= rest.len);
         if (control_len > 0) return .{ .index = index, .len = control_len };
-        const character_len = nextControlCharacterLen(rest);
+        const character_len = utf8.charAt(rest).len;
         std.debug.assert(character_len > 0);
         std.debug.assert(character_len <= rest.len);
         index += character_len;
@@ -65,16 +66,6 @@ fn nextControlLen(rest: []const u8) u8 {
     if (rest[1] < 0x80) return 0;
     if (rest[1] > 0x9f) return 0;
     return 2;
-}
-
-/// How many bytes the character at the start of `rest` takes: a whole valid UTF-8 sequence, or
-/// 1 for a byte that starts none.
-fn nextControlCharacterLen(rest: []const u8) u8 {
-    std.debug.assert(rest.len > 0);
-    const len = std.unicode.utf8ByteSequenceLength(rest[0]) catch return 1;
-    if (len > rest.len) return 1;
-    if (std.unicode.utf8ValidateSlice(rest[0..len])) return len;
-    return 1;
 }
 
 fn isVisible(byte: u8) bool {

@@ -4,7 +4,7 @@
 //! `spec/NOTICE`).
 
 const std = @import("std");
-const link_syntax = @import("link_syntax.zig");
+const utf8 = @import("utf8.zig");
 
 pub const Class = enum { whitespace, punctuation, other };
 
@@ -36,7 +36,7 @@ pub fn classBefore(text: []const u8, index: u32) Class {
         if (text[start] & 0xC0 != 0x80) break;
         start -= 1;
     }
-    const char = link_syntax.charAt(text[start..index]);
+    const char = utf8.charAt(text[start..index]);
     if (start + char.len != index) return .other;
     return classOfChar(char);
 }
@@ -46,11 +46,11 @@ pub fn classBefore(text: []const u8, index: u32) Class {
 pub fn classAfter(text: []const u8, index: u32) Class {
     std.debug.assert(index <= text.len);
     if (index == text.len) return .whitespace;
-    return classOfChar(link_syntax.charAt(text[index..]));
+    return classOfChar(utf8.charAt(text[index..]));
 }
 
 /// The class of `char`; a byte that starts no character is other.
-fn classOfChar(char: link_syntax.Char) Class {
+fn classOfChar(char: utf8.Char) Class {
     return classOf(char.code orelse return .other);
 }
 

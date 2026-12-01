@@ -311,7 +311,7 @@ pub const Command = union(enum) {
 };
 
 /// Sends `send.text` as one message and prints when it arrived. Text too long to send, or
-/// that shows nothing (only link reference definitions), is refused before any request.
+/// that writes no HTML (only link reference definitions), is refused before any request.
 fn runSend(
     client: *chat.Client,
     cache: *Cache,

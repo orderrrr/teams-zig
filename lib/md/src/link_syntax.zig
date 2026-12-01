@@ -2,6 +2,7 @@
 //! reference definitions: a `\` escape, the spaces between parts, an address and a title.
 
 const std = @import("std");
+const utf8 = @import("utf8.zig");
 
 /// Bytes `start` to `end` of a text.
 pub const TextSpan = struct {
@@ -193,27 +194,11 @@ pub fn labelEnd(text: []const u8, start: u32) ?u32 {
             index += len;
         } else {
             char_count += 1;
-            index += charAt(text[index..]).len;
+            index += utf8.charAt(text[index..]).len;
         }
         if (char_count > label_len_max) return null;
     }
     return null;
-}
-
-/// A UTF-8 character at the start of a text: how many bytes it takes, and its code point; a
-/// byte that starts no valid character is one byte with no code point.
-pub const Char = struct {
-    len: u3,
-    code: ?u21,
-};
-
-pub fn charAt(text: []const u8) Char {
-    std.debug.assert(text.len > 0);
-    const invalid: Char = .{ .len = 1, .code = null };
-    const len = std.unicode.utf8ByteSequenceLength(text[0]) catch return invalid;
-    if (len > text.len) return invalid;
-    const code = std.unicode.utf8Decode(text[0..len]) catch return invalid;
-    return .{ .len = len, .code = code };
 }
 
 test "definitionAt reads a link reference definition as CommonMark does" {

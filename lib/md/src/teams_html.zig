@@ -1162,6 +1162,7 @@ test {
     _ = References;
     _ = @import("case_fold.zig");
     _ = @import("char_class.zig");
+    _ = @import("utf8.zig");
 }
 
 /// Web links and no link reference definitions, for tests of `writeInline` alone.

@@ -6,6 +6,7 @@ const std = @import("std");
 const Blocks = @import("Blocks.zig");
 const case_fold = @import("case_fold.zig");
 const link_syntax = @import("link_syntax.zig");
+const utf8 = @import("utf8.zig");
 
 /// The shortest definition, `[x]:y`, and a line break.
 const definition_size_min = "[x]:y\n".len;
@@ -111,7 +112,7 @@ fn labelNormalize(label: []const u8, buffer: *[label_normal_size_max]u8) []const
             normal.writeByte(' ') catch unreachable;
             space_pending = false;
         }
-        const char = link_syntax.charAt(label[index..]);
+        const char = utf8.charAt(label[index..]);
         const bytes = label[index..][0..char.len];
         // A byte that starts no character folds to nothing, so it matches only itself.
         const folded = if (char.code) |code| case_fold.fold(code) else null;
