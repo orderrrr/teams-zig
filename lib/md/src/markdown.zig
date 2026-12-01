@@ -317,6 +317,16 @@ const Output = struct {
         }
     };
 
+    /// What is around a word: `next`, what the output holds right after it (see `textNext`);
+    /// and `escape_index`, a byte to escape as the line's first block marker
+    /// (`textEscapeIndex`).
+    const TextAround = struct {
+        next: Neighbour,
+        /// What the output holds right before the word.
+        previous: Neighbour,
+        escape_index: ?u32 = null,
+    };
+
     const mark_count = std.enums.values(Mark).len;
 
     const Side = enum { opening, closing };
@@ -334,6 +344,13 @@ const Output = struct {
     fn text(output: *Output, run: []const u8, after: []const u8) std.Io.Writer.Error!void {
         std.debug.assert(run.len > 0);
         if (output.code_block != null) return output.textCode(run);
+        try output.textRun(run, textNext(after));
+    }
+
+    /// Writes `run` word by word, its whitespace as spaces; `last_next` is what follows its
+    /// last word, if no whitespace does.
+    fn textRun(output: *Output, run: []const u8, last_next: Neighbour) std.Io.Writer.Error!void {
+        std.debug.assert(run.len > 0);
         if (std.mem.indexOfScalar(u8, html.whitespace, run[0]) != null) output.space_pending = true;
         var words = std.mem.tokenizeAny(u8, run, html.whitespace);
         while (words.next()) |word| {
@@ -343,7 +360,7 @@ const Output = struct {
             try output.flush();
             // A word followed by whitespace owes a space.
             const space_after = words.index < run.len;
-            const next: Neighbour = if (space_after) .space else textNext(after);
+            const next: Neighbour = if (space_after) .space else last_next;
             try output.textWord(word, .{
                 .next = next,
                 .previous = previous,
@@ -372,16 +389,6 @@ const Output = struct {
         }
         try writeVisible(output.writer, word[start..]);
     }
-
-    /// What is around a word: `next`, what the output holds right after it (see `textNext`);
-    /// and `escape_index`, a byte to escape as the line's first block marker
-    /// (`textEscapeIndex`).
-    const TextAround = struct {
-        next: Neighbour,
-        /// What the output holds right before the word.
-        previous: Neighbour,
-        escape_index: ?u32 = null,
-    };
 
     /// Whether `word[index]` needs a `\` to read as text. Inside a link, each byte of
     /// `link_text_escapes` does, so the text can't end the link early, fake another one or hide
@@ -678,8 +685,9 @@ const Output = struct {
         if (output.space_pending) {
             if (!closer.space_pending) return false;
         }
-        // `endLine` writes waiting closers before it owes a line break.
-        std.debug.assert(output.breaks_pending == .none);
+        // A line break owed since (`tagOpenLineBreak` keeps marks open across one) parts them:
+        // the closer stays on the line before.
+        if (output.breaks_pending != .none) return false;
         for (output.marks_open[0..output.marks_open_count]) |open| {
             if (!output.marks_written.contains(open)) return false;
         }
@@ -882,54 +890,25 @@ const Output = struct {
     /// An emoji is its `alt` text, which holds the emoji itself; any other image is `[image]`.
     fn tagOpenImage(output: *Output, html_tag: *const html.Tag) std.Io.Writer.Error!void {
         const item_type = html_tag.attribute("itemtype") orelse "";
-        const starts_line = output.startsLine();
-        const previous = output.textPrevious(starts_line);
         if (std.mem.endsWith(u8, item_type, "/Emoji")) {
             const alt = html_tag.attribute("alt") orelse "";
             if (alt.len == 0) return;
-            try output.flush();
-            try output.tagOpenImageAlt(alt, .{ .previous = previous, .starts_line = starts_line });
+            // As text is, so it is escaped as text is: inside a link too, and at a line's start.
+            // What follows each piece of it is not known here.
+            var reader: html.Reader = .{ .rest = alt };
+            while (reader.nextInValue()) |token| switch (token) {
+                .text => |run| try output.textRun(run, .unknown),
+                .entity => |replacement| try output.textRun(replacement, .unknown),
+            };
+            return;
         } else {
+            const previous = output.textPrevious(output.startsLine());
             try output.flush();
             // Through `textWord`, so inside a link its brackets can't make a nested link.
             try output.textWord("[image]", .{ .next = .unknown, .previous = previous });
         }
         output.wroteText();
     }
-
-    /// An emoji's `alt`, decoded, written as text is, so inside a link it is escaped too, and
-    /// at a line's start its first word is escaped as a block marker. What follows each piece
-    /// of it is not known here.
-    fn tagOpenImageAlt(
-        output: *Output,
-        alt: []const u8,
-        start: ImageAltStart,
-    ) std.Io.Writer.Error!void {
-        var reader: html.Reader = .{ .rest = alt };
-        var around: TextAround = .{ .next = .unknown, .previous = start.previous };
-        var starts_line = start.starts_line;
-        while (reader.nextInValue()) |token| {
-            const piece = switch (token) {
-                .text => |run| run,
-                .entity => |replacement| replacement,
-            };
-            around.escape_index = null;
-            if (starts_line) {
-                const word_end = std.mem.indexOfAny(u8, piece, html.whitespace) orelse piece.len;
-                if (word_end > 0) around.escape_index = textEscapeIndex(piece[0..word_end]);
-            }
-            try output.textWord(piece, around);
-            around.previous = .unknown;
-            starts_line = false;
-        }
-    }
-
-    /// What comes before an emoji's alt text: what the output holds, and whether the alt text
-    /// starts its line.
-    const ImageAltStart = struct {
-        previous: Neighbour,
-        starts_line: bool,
-    };
 
     /// A code block starts on its own line with a fence; its text follows on the next.
     /// `after` is the HTML after the `<pre>`.
@@ -1338,16 +1317,16 @@ const Neighbour = union(enum) {
     unknown,
     byte: u8,
 
-    fn is(next: Neighbour, byte: u8) bool {
-        return switch (next) {
+    fn is(neighbour: Neighbour, byte: u8) bool {
+        return switch (neighbour) {
             .byte => |known| known == byte,
             .space, .unknown => false,
         };
     }
 
     /// A letter, digit or byte past ASCII: part of a word, for `_`.
-    fn inWord(next: Neighbour) bool {
-        return switch (next) {
+    fn inWord(neighbour: Neighbour) bool {
+        return switch (neighbour) {
             .byte => |known| if (known >= 0x80) true else std.ascii.isAlphanumeric(known),
             .space, .unknown => false,
         };
@@ -2012,6 +1991,12 @@ test "writeHtml keeps control bytes escaped in code blocks and closes an unclose
     try expectMarkdown("<pre>fake", "```\nfake\n```");
 }
 
+test "writeHtml opens a mark again after one closed after a line break" {
+    try expectMarkdown("<p><b>a<br></b><b>x</b></p>", "**a**\n**x**");
+    try expectMarkdown("<p><b>a<br></b><b>- x</b></p>", "**a**\n**- x**");
+    try expectMarkdown("<p><b>a<br></b><i>- x</i></p>", "**a**\n_- x_");
+}
+
 test "writeHtml keeps emphasis open across a line break in a paragraph" {
     try expectMarkdown("<p><i>foo<br>bar</i></p>", "_foo\nbar_");
     try expectMarkdown("<p><b>foo<br>bar</b> baz</p>", "**foo\nbar** baz");
@@ -2111,11 +2096,6 @@ test "writeHtml escapes typed text that CommonMark would read as inline markup" 
     // Beside markup, or a tag that writes nothing, a `~`, `&` or `!` could still join it.
     try expectMarkdown("<s>~a</s> <s>a~</s>", "~~\\~a~~ ~~a\\~~~");
     const emoji = "<img itemtype=\"http://schema.skype.com/Emoji\" alt=\"~x\">";
-    // An emoji's alt text at a line's start is escaped as typed text is.
-    const quote = "<img itemtype=\"http://schema.skype.com/Emoji\" alt=\"&gt; q\">";
-    try expectMarkdown("<p>" ++ quote ++ "</p>", "\\> q");
-    const number = "<img itemtype=\"http://schema.skype.com/Emoji\" alt=\"1. q\">";
-    try expectMarkdown("<p>" ++ number ++ "</p>", "1\\. q");
     try expectMarkdown("<s>" ++ emoji ++ "</s>", "~~\\~x~~");
     try expectMarkdown("a~<span></span>~b", "a\\~\\~b");
     try expectMarkdown("&amp;<span></span>copy;", "\\&copy;");
@@ -2133,6 +2113,13 @@ test "writeHtml escapes a line's start after a line break inside a mark or link"
     try expectMarkdown("<p><i>a<br>&gt; b</i></p>", "_a\n\\> b_");
     try expectMarkdown("<p><i>a<br># b</i></p>", "_a\n\\# b_");
     try expectMarkdown("<p><i>a<br>1. b</i></p>", "_a\n1\\. b_");
+    // An emoji's alt text at a line's start is escaped as typed text is, after a space or a
+    // line break in it too.
+    const emoji = "<img itemtype=\"http://schema.skype.com/Emoji\" alt=\"";
+    try expectMarkdown("<p>" ++ emoji ++ "&gt; q\"></p>", "\\> q");
+    try expectMarkdown("<p>" ++ emoji ++ "1. q\"></p>", "1\\. q");
+    try expectMarkdown("<p>" ++ emoji ++ " - x\"></p>", "\\- x");
+    try expectMarkdown("<p>" ++ emoji ++ "a\n# x\"></p>", "a # x");
     // A mark that closes after the line break writes its closer on the line before.
     try expectMarkdown("<p><b>a<br></b>- x</p>", "**a**\n\\- x");
     try expectMarkdown("<p><b>a<br></b>&gt; x</p>", "**a**\n\\> x");
