@@ -39,8 +39,8 @@ fn writeHtmlTo(output: *Output, content: []const u8) std.Io.Writer.Error!void {
 }
 
 /// The most italic openers the first pass of `writeHtml` notes; past it, an italic is `_`, as
-/// before `messages` chose. An italic open across a line end opens again on the next line, so
-/// each line of it counts. Its bit set takes 512 bytes on the stack; Teams messages with more
+/// before `messages` chose. An italic open across a block's end opens again in the next
+/// block, so each block of it counts. Its bit set takes 512 bytes on the stack; Teams messages with more
 /// italic openers than this are rare, and the rest still show, as `_`.
 const italic_count_max = 4096;
 
@@ -234,6 +234,8 @@ const Output = struct {
     /// The list that just closed, with nothing written since: a list of its kind opening at its
     /// depth takes the other marker.
     list_closed: ?ListClosed = null,
+    /// The open heading is an h1 or h2 written underlined, as it holds a line break: its level.
+    heading_setext: ?u3 = null,
     /// A heading is open, so a word of only `#` in it is escaped (`textEscapes`).
     in_heading: bool = false,
     /// Inside `<pre>`: text is written as it is, line by line, inside a fence.
@@ -475,8 +477,15 @@ const Output = struct {
         if (headingLevel(html_tag)) |level| {
             try output.endLine();
             output.afterQuoteLine();
-            output.heading_starting = level;
             output.in_heading = true;
+            // A `#` heading can't hold a line break; an h1 or h2 with one is underlined.
+            const heading_end = std.ascii.findIgnoreCase(after, "</h") orelse after.len;
+            const has_break = std.ascii.findIgnoreCase(after[0..heading_end], "<br") != null;
+            if (has_break and level <= 2) {
+                output.heading_setext = level;
+            } else {
+                output.heading_starting = level;
+            }
             return;
         }
         if (html_tag.is("blockquote")) return output.tagOpenQuote();
@@ -495,7 +504,12 @@ const Output = struct {
             try output.endLine();
             // An empty heading marks nothing after it.
             output.heading_starting = null;
-            return;
+            const setext = output.heading_setext orelse return;
+            output.heading_setext = null;
+            try output.flushSpacing();
+            try output.writer.writeAll(if (setext == 1) "===" else "---");
+            output.line_has_text = true;
+            return output.endLine();
         }
         if (html_tag.is("blockquote")) return output.tagCloseQuote();
         if (html_tag.is("ul")) return output.tagCloseList();
@@ -677,10 +691,10 @@ const Output = struct {
     }
 
     /// Ends the current line if it holds text. Written marks close here, newest first, and
-    /// reopen with the next text, since Markdown markup doesn't span lines. A link stays open.
+    /// reopen with the next text, since Markdown markup doesn't span blocks; marks a line break
+    /// left open (`tagOpenLineBreak`) close at the end of the line before. A link stays open.
     fn endLine(output: *Output) std.Io.Writer.Error!void {
         try output.writeClosers();
-        if (!output.line_has_text) return;
         var index = output.marks_open_count;
         while (index > 0) {
             index -= 1;
@@ -690,6 +704,7 @@ const Output = struct {
             try output.writeMarker(mark, .closing);
             output.marks_written.remove(mark);
         }
+        if (!output.line_has_text) return;
         // A blank line already owed stays owed.
         if (output.breaks_pending == .none) output.breaks_pending = .line;
         output.line_has_text = false;
@@ -949,10 +964,23 @@ const Output = struct {
         std.debug.assert(output.marks_written.count() == 0);
     }
 
-    /// `<br>`: ends a line with text, or turns an empty one into a blank line.
+    /// `<br>`: ends a line with text, or turns an empty one into a blank line, which ends the
+    /// paragraph and so closes its marks. In a paragraph, bold, italic and strike stay open
+    /// across the line break, as CommonMark reads them; code can't hold a line break, and a `#`
+    /// heading can't either, so there the line ends as a block's does.
     fn tagOpenLineBreak(output: *Output) std.Io.Writer.Error!void {
-        if (output.line_has_text) return output.endLine();
-        output.blankLine();
+        if (!output.line_has_text) {
+            try output.endLine();
+            return output.blankLine();
+        }
+        if (output.marks_written.contains(.code)) return output.endLine();
+        if (output.in_heading) {
+            if (output.heading_setext == null) return output.endLine();
+        }
+        try output.writeClosers();
+        if (output.breaks_pending == .none) output.breaks_pending = .line;
+        output.line_has_text = false;
+        output.space_pending = false;
     }
 
     /// A rule, `***`, on its own line. Unlike `---`, it can follow text straight away, as no
@@ -1466,9 +1494,9 @@ test "writeHtml leaves out markup around nothing and keeps edge spaces outside m
     try expectMarkdown("fake<b> bold </b>text", "fake **bold** text");
 }
 
-test "writeHtml nests markers and closes them across a line break" {
+test "writeHtml nests markers and keeps them open across a line break" {
     try expectMarkdown("<i><b>fake</b></i>", "_**fake**_");
-    try expectMarkdown("<b>fake one<br>fake two</b>", "**fake one**\n**fake two**");
+    try expectMarkdown("<b>fake one<br>fake two</b>", "**fake one\nfake two**");
     try expectMarkdown("<b>fake <i>never closed", "**fake _never closed_**");
 }
 
@@ -1769,6 +1797,22 @@ test "writeHtml quotes a code block inside a quote" {
 test "writeHtml keeps control bytes escaped in code blocks and closes an unclosed one" {
     try expectMarkdown("<pre>\xc2\r\x9b[2J\x1b</pre>", "```\n\\xc2\\x9b[2J\\x1b\n```");
     try expectMarkdown("<pre>fake", "```\nfake\n```");
+}
+
+test "writeHtml keeps emphasis open across a line break in a paragraph" {
+    try expectMarkdown("<p><i>foo<br>bar</i></p>", "_foo\nbar_");
+    try expectMarkdown("<p><b>foo<br>bar</b> baz</p>", "**foo\nbar** baz");
+    // A blank line ends the paragraph, so the marks close before it and open again after.
+    try expectMarkdown("<p><i>a<br><br>b</i></p>", "_a_\n\n_b_");
+    // Code can't hold a line break: it closes and opens again.
+    try expectMarkdown("<p><code>a<br>b</code></p>", "`a`\n`b`");
+}
+
+test "writeHtml writes an h1 or h2 that holds a line break underlined" {
+    try expectMarkdown("<h1>Foo <i>bar<br>baz</i></h1><p>x</p>", "Foo _bar\nbaz_\n===\nx");
+    try expectMarkdown("<h2>Foo<br>Bar</h2>", "Foo\nBar\n---");
+    // A smaller heading has no form that holds a line break.
+    try expectMarkdown("<h3>a<br>b</h3>", "### a\nb");
 }
 
 test "writeHtml writes headings on their own lines" {

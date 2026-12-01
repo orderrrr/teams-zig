@@ -19,8 +19,6 @@ const Example = struct {
 
 /// Why a listed example doesn't match: the plan's chunk that will make it match.
 const Reason = enum {
-    /// Read back: a line break in a heading, or inside emphasis, splits it.
-    c8_line_breaks,
     /// Read back: an empty item, quote, heading or code is dropped.
     c9_empty_blocks,
     /// The owner's D16: `messages` collapses spaces as Teams renders them.
@@ -125,9 +123,6 @@ test "send follows the CommonMark 0.31.2 spec's examples, but for the listed one
 /// Examples whose HTML `messages` doesn't yet show as Markdown that `send` reads back the
 /// same, and why.
 const read_back_listed = [_]Listed{
-    .{ .reason = .c8_line_breaks, .examples = &.{
-        81, 82, 95, 394, 405, 423, 432, 638, 639,
-    } },
     .{ .reason = .c9_empty_blocks, .examples = &.{
         79, 127, 129, 138, 218, 239, 240, 280, 281, 282, 283, 284, 315, 318,
     } },
@@ -135,8 +130,8 @@ const read_back_listed = [_]Listed{
         13, 40, 304, 331, 332, 334, 335, 336, 337, 615, 640, 652,
     } },
     .{ .reason = .deliberate_joined_marks, .examples = &.{
-        369, 373, 389, 407, 408, 409, 417, 418, 419, 425, 426, 427, 461, 463,
-        464, 465, 466, 468,
+        369, 373, 389, 407, 408, 409, 417, 418, 419, 425, 426, 427, 432, 461,
+        463, 464, 465, 466, 468,
     } },
     .{ .reason = .deliberate_code_in_link, .examples = &.{
         516, 530,
