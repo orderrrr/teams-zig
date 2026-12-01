@@ -229,9 +229,9 @@ const Output = struct {
     /// The quotes and lists shown, outermost first: a line's prefix is theirs, in this order.
     containers: [container_count_max]Container = undefined,
     container_count: u8 = 0,
-    /// The line holds only a number of 1 to 9 digits, written last, so a `.` or `)` right after
-    /// it would make a numbered item.
-    line_number_pending: bool = false,
+    /// How many digits of a number that starts its line were written last, with nothing
+    /// written since; 0 for none. A `.` or `)` right after them would make a numbered item.
+    line_number_len: u8 = 0,
     /// How many times text or a code block was written, to tell an empty quote.
     text_count: u32 = 0,
     /// The open heading, if any, and how it is written.
@@ -358,7 +358,8 @@ const Output = struct {
         var words = std.mem.tokenizeAny(u8, run, html.whitespace);
         while (words.next()) |word| {
             const starts_line = output.startsLine();
-            const escape_index = output.textEscapeLineStart(word, starts_line);
+            const number_before = output.lineNumberBefore(starts_line);
+            const escape_index = textEscapeLineStart(word, starts_line, number_before);
             const previous = output.textPrevious(starts_line);
             try output.flush();
             // A word followed by whitespace owes a space.
@@ -371,10 +372,8 @@ const Output = struct {
             });
             output.wroteText();
             output.space_pending = space_after;
-            // A number alone at a line's start, with its `.` or `)` to come after a tag.
-            if (starts_line) {
-                if (!space_after) output.line_number_pending = textNumberWord(word);
-            }
+            // A number that starts the line, with its `.` or `)` to come after a tag.
+            if (!space_after) output.line_number_len = textRunNumberLen(number_before, word);
         }
     }
 
@@ -470,7 +469,8 @@ const Output = struct {
         // as a quote.
         const starts_line = output.startsLine();
         const previous = output.textPrevious(starts_line);
-        const escape_index = output.textEscapeLineStart(replacement, starts_line);
+        const number_before = output.lineNumberBefore(starts_line);
+        const escape_index = textEscapeLineStart(replacement, starts_line, number_before);
         try output.flush();
         // Escaped as typed text is.
         try output.textWord(replacement, .{
@@ -508,18 +508,24 @@ const Output = struct {
         try output.endLine();
     }
 
-    /// Where a `\` goes in `word` so it doesn't start a block: as a line's first word, a block
-    /// marker (`textEscapeIndex`); right after a number alone at a line's start, the number's
-    /// `.` or `)`.
-    fn textEscapeLineStart(output: *const Output, word: []const u8, starts_line: bool) ?u32 {
-        if (starts_line) return textEscapeIndex(word);
-        if (!output.line_number_pending) return null;
-        if (std.mem.indexOfScalar(u8, ".)", word[0]) == null) return null;
-        return 0;
+    /// The digits of a number that starts the line, which text written now would follow with
+    /// nothing between: 0 at a line's start; null if there is no such number, or a space, a
+    /// marker or a link's end comes first.
+    fn lineNumberBefore(output: *const Output, starts_line: bool) ?u8 {
+        if (starts_line) return 0;
+        if (output.line_number_len == 0) return null;
+        // The number is on this line: a line's end clears it.
+        std.debug.assert(output.line_has_text);
+        if (output.space_pending) return null;
+        if (output.closers_pending_count > 0) return null;
+        for (output.marks_open[0..output.marks_open_count]) |mark| {
+            if (!output.marks_written.contains(mark)) return null;
+        }
+        return output.line_number_len;
     }
 
     fn wroteText(output: *Output) void {
-        output.line_number_pending = false;
+        output.line_number_len = 0;
         output.text_count +|= 1;
         output.list_closed = null;
         output.line_has_text = true;
@@ -756,6 +762,8 @@ const Output = struct {
         try output.writeClosers();
         try output.closeMarkInner(index);
         if (mark != .link) return output.writeMarker(mark, .closing);
+        // The link's end parts any number before it from what follows.
+        output.line_number_len = 0;
         try output.writer.writeAll("](<");
         try output.closeMarkLinkTarget();
         try output.writer.writeAll(">");
@@ -825,6 +833,7 @@ const Output = struct {
         // A blank line already owed stays owed.
         if (output.breaks_pending == .none) output.breaks_pending = .line;
         output.line_has_text = false;
+        output.line_number_len = 0;
         output.space_pending = false;
     }
 
@@ -1143,6 +1152,7 @@ const Output = struct {
         try output.writeClosers();
         if (output.breaks_pending == .none) output.breaks_pending = .line;
         output.line_has_text = false;
+        output.line_number_len = 0;
         output.space_pending = false;
     }
 
@@ -1404,10 +1414,29 @@ fn textEscapesReference(rest: []const u8, next: Neighbour) bool {
 }
 
 /// Whether `word` is a number of 1 to 9 digits, as a numbered item's marker holds.
-fn textNumberWord(word: []const u8) bool {
-    if (word.len == 0) return false;
-    if (word.len > 9) return false;
-    return std.mem.indexOfNone(u8, word, "0123456789") == null;
+/// Where a `\` goes in `word` so it doesn't start a block: as a line's first word, a block
+/// marker (`textEscapeIndex`); right after digits of a number that starts the line
+/// (`number_before`), the `.` or `)` that would end its marker.
+fn textEscapeLineStart(word: []const u8, starts_line: bool, number_before: ?u8) ?u32 {
+    std.debug.assert(word.len > 0);
+    if (starts_line) return textEscapeIndex(word);
+    const number_len = number_before orelse return null;
+    const digit_count = std.mem.indexOfNone(u8, word, "0123456789") orelse return null;
+    if (digit_count + 1 != word.len) return null;
+    if (number_len + digit_count > list_number_digits_max) return null;
+    if (std.mem.indexOfScalar(u8, ".)", word[digit_count]) == null) return null;
+    return @intCast(digit_count);
+}
+
+/// How many digits of a number that starts the line the output holds after `word`, written
+/// right after `number_before` of them: 0 unless the word is digits and the number stays a
+/// list number's length.
+fn textRunNumberLen(number_before: ?u8, word: []const u8) u8 {
+    std.debug.assert(word.len > 0);
+    const number_len = number_before orelse return 0;
+    if (std.mem.indexOfNone(u8, word, "0123456789") != null) return 0;
+    if (number_len + word.len > list_number_digits_max) return 0;
+    return @intCast(number_len + word.len);
 }
 
 /// Where a `\` goes so that `word`, starting a line, reads as text rather than a Markdown block
@@ -1428,7 +1457,7 @@ fn textEscapeIndex(word: []const u8) ?u32 {
     if (digit_count == 0) return null;
     if (digit_count + 1 != word.len) return null;
     // A number marker is short; anything this long is just text.
-    if (digit_count > 9) return null;
+    if (digit_count > list_number_digits_max) return null;
     const marker = word[digit_count];
     if (marker == '.') return @intCast(digit_count);
     if (marker == ')') return @intCast(digit_count);
@@ -1439,7 +1468,7 @@ fn textEscapeIndex(word: []const u8) ?u32 {
 /// CommonMark allows; else 1.
 fn tagOpenListStart(tag: *const html.Tag) u32 {
     const start = tag.attribute("start") orelse return 1;
-    if (start.len > 9) return 1;
+    if (start.len > list_number_digits_max) return 1;
     // At most 9 digits fit a u32.
     return std.fmt.parseInt(u32, start, 10) catch 1;
 }
@@ -1490,6 +1519,12 @@ const list_depth_limit = 8;
 
 /// The largest list number CommonMark reads: nine digits.
 const list_number_max = 999_999_999;
+/// How many digits a list number has at most.
+const list_number_digits_max = 9;
+
+comptime {
+    std.debug.assert(list_number_max == std.math.pow(u64, 10, list_number_digits_max) - 1);
+}
 
 /// The most containers shown: quotes and lists, each up to its limit.
 const container_count_max = quote_depth_limit + list_depth_limit;
@@ -2145,7 +2180,20 @@ test "writeHtml escapes a line's start after a line break inside a mark or link"
     try expectMarkdown("<p>" ++ emoji ++ "1. q\"></p>", "1\\. q");
     try expectMarkdown("<p>" ++ emoji ++ " - x\"></p>", "\\- x");
     try expectMarkdown("<p>" ++ emoji ++ "a\n# x\"></p>", "a # x");
-    // A number and its `.` or `)` split by a tag still make a numbered item.
+    // A number and its `.` or `)` split by a tag still make a numbered item; on the next line,
+    // a `.` follows no number.
+    try expectMarkdown("<p>1<br><b>.</b> x</p>", "1\n**.** x");
+    // A number split into pieces is one number; anything written between ends it.
+    try expectMarkdown("<p>1<span></span>2<span></span>. x</p>", "12\\. x");
+    try expectMarkdown("<p>1<span></span>2. x</p>", "12\\. x");
+    try expectMarkdown("<p>1<code>. x</code></p>", "1`. x`");
+    try expectMarkdown("<p>1<span> </span>. x</p>", "1 . x");
+    try expectMarkdown("<p>1&nbsp;. x</p>", "1 . x");
+    try expectMarkdown("<p>1<b>. x</b></p>", "1**. x**");
+    try expectMarkdown("<p><a href=\"https://u.example\">a<br>1</a>. x</p>",
+        \\[a
+        \\1](<https://u.example>). x
+    );
     try expectMarkdown("<p>1<span></span>. x</p>", "1\\. x");
     try expectMarkdown("<p>12<span></span>) x</p>", "12\\) x");
     try expectMarkdown("<p>" ++ emoji ++ "1\">. x</p>", "1\\. x");
