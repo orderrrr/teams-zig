@@ -195,7 +195,8 @@ const MarkdownBlocks = struct {
 
     /// Code as typed, escaped. A fenced block's first line is its info string: one word names
     /// the language, which Teams has no use for, and is dropped; longer text is the block's
-    /// first line, so no typed word is lost (the owner's D14).
+    /// first line, so no typed word is lost (the owner's D14). A blank first or last line gets
+    /// one more line break, as HTML hides the one after `<pre>` and the last.
     fn writeCode(out: *MarkdownBlocks, code: Blocks.Code) std.Io.Writer.Error!void {
         try out.writer.writeAll("<pre>");
         var first = code.lines.first;
@@ -211,12 +212,22 @@ const MarkdownBlocks = struct {
                 written_count += 1;
             }
         }
+        var last_empty = false;
         for (out.blocks.lines[first..end]) |line| {
-            if (written_count > 0) try out.writer.writeByte('\n');
+            const empty = line.spaces == 0 and line.start == line.end;
+            // HTML drops a line break right after `<pre>`: one more keeps a blank first line.
+            if (written_count == 0) {
+                if (empty) try out.writer.writeByte('\n');
+            } else {
+                try out.writer.writeByte('\n');
+            }
             try out.writer.splatByteAll(' ', line.spaces);
             try writeEscaped(out.writer, out.blocks.text[line.start..line.end]);
             written_count += 1;
+            last_empty = empty;
         }
+        // A last line break shows nothing in HTML: one more keeps a blank last line.
+        if (last_empty) try out.writer.writeByte('\n');
         try out.writer.writeAll("</pre>");
     }
 
@@ -1840,6 +1851,14 @@ test "writeMarkdown keeps all the text at its block limit's edge, where each lin
         const underlines = std.mem.count(u8, out.written(), "<h2>");
         try std.testing.expectEqual(line_count, items + markers + underlines);
     }
+}
+
+test "writeMarkdown keeps a code block's blank first and last lines, which HTML would hide" {
+    // HTML drops a line break right after `<pre>`, and a last one shows nothing.
+    try expectMarkdown("```\n\na\n```", "<pre>\n\na</pre>");
+    try expectMarkdown("```\na\n\n```", "<pre>a\n\n</pre>");
+    try expectMarkdown("```\n\n```", "<pre>\n\n</pre>");
+    try expectMarkdown("```\n  \n```", "<pre>  </pre>");
 }
 
 test "writeMarkdown fences code as typed and closes an unclosed fence" {

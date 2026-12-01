@@ -19,8 +19,6 @@ const Example = struct {
 
 /// Why a listed example doesn't match: the plan's chunk that will make it match.
 const Reason = enum {
-    /// Read back: an empty item, quote, heading or code is dropped.
-    c9_empty_blocks,
     /// The owner's D16: `messages` collapses spaces as Teams renders them.
     deliberate_d16_whitespace,
     /// The owner's choice: `messages` joins marks of one kind nested in each other, which render
@@ -28,6 +26,9 @@ const Reason = enum {
     deliberate_joined_marks,
     /// The owner's choice against link spoofing: code inside a link shows as plain text.
     deliberate_code_in_link,
+    /// `messages` leaves out markup around nothing, as before: code of only spaces shows
+    /// nothing.
+    deliberate_empty_markup,
     /// The owner's D6: raw HTML is text, escaped, so no typed tag becomes markup.
     deliberate_d6_raw_html,
     /// The owner's D15: a link or image with no text stays text, as an `<a>` with no text
@@ -123,9 +124,6 @@ test "send follows the CommonMark 0.31.2 spec's examples, but for the listed one
 /// Examples whose HTML `messages` doesn't yet show as Markdown that `send` reads back the
 /// same, and why.
 const read_back_listed = [_]Listed{
-    .{ .reason = .c9_empty_blocks, .examples = &.{
-        79, 127, 129, 138, 218, 239, 240, 280, 281, 282, 283, 284, 315, 318,
-    } },
     .{ .reason = .deliberate_d16_whitespace, .examples = &.{
         13, 40, 304, 331, 332, 334, 335, 336, 337, 615, 640, 652,
     } },
@@ -138,6 +136,9 @@ const read_back_listed = [_]Listed{
     } },
     .{ .reason = .test_line_break_rewrite, .examples = &.{
         39,
+    } },
+    .{ .reason = .deliberate_empty_markup, .examples = &.{
+        138,
     } },
 };
 
@@ -215,9 +216,10 @@ fn writeGot(writer: *std.Io.Writer, html: []const u8) std.Io.Writer.Error!void {
     try writer.writeAll(rest);
 }
 
-/// The spec's HTML as `send` writes it: Teams' tag names, code blocks as bare `<pre>`, no line
-/// breaks between blocks, a line break in a paragraph as `<br>` (D2), and an image as a link to
-/// it with its alt text, or its alt text alone in a link (D5).
+/// The spec's HTML as `send` writes it: Teams' tag names, code blocks as bare `<pre>` (with a
+/// blank first or last line kept by one more line break), no line breaks between blocks, a
+/// line break in a paragraph as `<br>` (D2), and an image as a link to it with its alt text,
+/// or its alt text alone in a link (D5).
 fn writeWanted(writer: *std.Io.Writer, html: []const u8) std.Io.Writer.Error!void {
     var index: u32 = 0;
     var in_pre = false;
@@ -232,8 +234,12 @@ fn writeWanted(writer: *std.Io.Writer, html: []const u8) std.Io.Writer.Error!voi
         if (wantedReplacement(html[index..])) |replacement| {
             try writer.writeAll(replacement.to);
             index += replacement.from_len;
-            if (std.mem.eql(u8, replacement.to, "<pre>")) in_pre = true;
             if (std.mem.eql(u8, replacement.to, "</pre>")) in_pre = false;
+            if (std.mem.eql(u8, replacement.to, "<pre>")) {
+                in_pre = true;
+                // A blank first line takes one more line break, as `send` writes it.
+                if (std.mem.startsWith(u8, html[index..], "\n")) try writer.writeByte('\n');
+            }
             continue;
         }
         const byte = html[index];
@@ -243,8 +249,11 @@ fn writeWanted(writer: *std.Io.Writer, html: []const u8) std.Io.Writer.Error!voi
             continue;
         }
         if (in_pre) {
-            // The last line break of a code block is the spec's, not the code's.
-            if (std.mem.startsWith(u8, html[index..], "</code></pre>")) continue;
+            // The last line break of a code block is the spec's, not the code's, unless the last
+            // line is blank, which `send` keeps with one.
+            if (std.mem.startsWith(u8, html[index..], "</code></pre>")) {
+                if (std.mem.indexOfScalar(u8, "\n>", html[index - 2]) == null) continue;
+            }
             try writer.writeByte('\n');
             continue;
         }

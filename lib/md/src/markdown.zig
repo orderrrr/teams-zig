@@ -40,8 +40,8 @@ fn writeHtmlTo(output: *Output, content: []const u8) std.Io.Writer.Error!void {
 
 /// The most italic openers the first pass of `writeHtml` notes; past it, an italic is `_`, as
 /// before `messages` chose. An italic open across a block's end opens again in the next
-/// block, so each block of it counts. Its bit set takes 512 bytes on the stack; Teams messages with more
-/// italic openers than this are rare, and the rest still show, as `_`.
+/// block, so each block of it counts. Its bit set takes 512 bytes on the stack; Teams messages
+/// with more italic openers than this are rare, and the rest still show, as `_`.
 const italic_count_max = 4096;
 
 /// How `Output` writes italics: noting them in the first pass, then as noted.
@@ -229,6 +229,8 @@ const Output = struct {
     /// The quotes and lists shown, outermost first: a line's prefix is theirs, in this order.
     containers: [container_count_max]Container = undefined,
     container_count: u8 = 0,
+    /// How many times text or a code block was written, to tell an empty quote.
+    text_count: u32 = 0,
     /// The next line starts a heading of this level (1 to 3).
     heading_starting: ?u3 = null,
     /// The list that just closed, with nothing written since: a list of its kind opening at its
@@ -251,7 +253,8 @@ const Output = struct {
     };
 
     const Container = union(enum) {
-        quote,
+        /// A quote, and `text_count` when it opened, to tell if it wrote any text.
+        quote: u32,
         list: List,
     };
 
@@ -422,7 +425,15 @@ const Output = struct {
         return output.marks_open_count == 0;
     }
 
+    /// A line of only the containers' markers, for a quote or item that holds nothing.
+    fn writeMarkersLine(output: *Output) std.Io.Writer.Error!void {
+        try output.flushSpacing();
+        output.wroteText();
+        try output.endLine();
+    }
+
     fn wroteText(output: *Output) void {
+        output.text_count +|= 1;
         output.list_closed = null;
         output.line_has_text = true;
         output.block_empty = false;
@@ -502,8 +513,14 @@ const Output = struct {
         if (headingLevel(html_tag) != null) {
             output.in_heading = false;
             try output.endLine();
-            // An empty heading marks nothing after it.
-            output.heading_starting = null;
+            // An empty heading shows its `#` marks alone, with no space after them.
+            if (output.heading_starting) |level| {
+                output.heading_starting = null;
+                try output.flushSpacing();
+                try output.writer.splatByteAll('#', level);
+                output.wroteText();
+                try output.endLine();
+            }
             const setext = output.heading_setext orelse return;
             output.heading_setext = null;
             try output.flushSpacing();
@@ -514,7 +531,13 @@ const Output = struct {
         if (html_tag.is("blockquote")) return output.tagCloseQuote();
         if (html_tag.is("ul")) return output.tagCloseList();
         if (html_tag.is("ol")) return output.tagCloseList();
-        if (html_tag.is("li")) return output.endLine();
+        if (html_tag.is("li")) {
+            // An item that held nothing shows its marker, as Teams shows its bullet.
+            if (output.listInner()) |list| {
+                if (list.item_starting) try output.writeMarkersLine();
+            }
+            return output.endLine();
+        }
         if (html_tag.is("p")) return output.tagCloseBlock();
         if (html_tag.is("div")) return output.tagCloseBlock();
     }
@@ -716,13 +739,22 @@ const Output = struct {
     fn tagOpenQuote(output: *Output) std.Io.Writer.Error!void {
         try output.endLine();
         output.quote_depth +|= 1;
-        if (output.quote_depth <= quote_depth_limit) output.containerPush(.quote);
+        if (output.quote_depth <= quote_depth_limit) {
+            output.containerPush(.{ .quote = output.text_count });
+        }
     }
 
     fn tagCloseQuote(output: *Output) std.Io.Writer.Error!void {
         try output.endLine();
         if (output.quote_depth == 0) return;
-        if (output.quote_depth <= quote_depth_limit) output.containerPop(.quote);
+        if (output.quote_depth <= quote_depth_limit) {
+            // A quote that wrote nothing shows its `>`, as Teams shows its bar.
+            const top = output.containers[output.container_count - 1];
+            if (top == .quote) {
+                if (top.quote == output.text_count) try output.writeMarkersLine();
+            }
+            output.containerPop(.quote);
+        }
         output.quote_depth -= 1;
         output.breaks_pending = .{ .after_quote = output.container_count };
         output.space_pending = false;
@@ -820,6 +852,8 @@ const Output = struct {
         try output.writer.writeByte('\n');
         try output.writeLinePrefix();
         output.code_block = .{ .fence_ticks = fence_ticks };
+        // A code block, even an empty one, shows in its quote.
+        output.text_count +|= 1;
     }
 
     fn closeCodeBlock(output: *Output) std.Io.Writer.Error!void {
@@ -1839,9 +1873,12 @@ test "writeHtml writes an emoji as its alt text and other images as [image]" {
     try expectMarkdown("<img itemtype=\"x/Emoji\" alt=\"\x1b[2J\">", "\\x1b\\[2J");
 }
 
-test "writeHtml forgets an empty heading or list item" {
-    try expectMarkdown("<h2></h2><p>fake</p>", "fake");
-    try expectMarkdown("<ul><li>a<ul><li></li></ul>b</li></ul>", "- a\n  b");
+test "writeHtml shows an empty heading, quote or list item by its markers" {
+    try expectMarkdown("<h2></h2><p>fake</p>", "##\nfake");
+    try expectMarkdown("<ul><li>a<ul><li></li></ul>b</li></ul>", "- a\n  - \n  b");
+    try expectMarkdown("<ol><li>a</li><li></li><li>b</li></ol>", "1. a\n2. \n3. b");
+    try expectMarkdown("<p>a</p><blockquote></blockquote>", "a\n> ");
+    try expectMarkdown("<blockquote><blockquote></blockquote></blockquote>", "> > ");
 }
 
 test "writeHtml escapes typed text that would start a Markdown block" {

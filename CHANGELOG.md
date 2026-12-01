@@ -26,6 +26,8 @@ One entry per milestone. The version lives in `build.zig.zon`.
 - `messages` shows `<h4>` to `<h6>` as `####` to `######` headings; before, they were plain lines.
 - `messages` shows a link's title, as `[text](<https://…> "title")`; before, it was dropped.
 - `messages` shows a rule (`<hr>`) as `***` on its own line; before, it showed nothing. `send` reads it back as the same rule.
+- `messages` shows an empty heading, quote or list item by its markers (`##`, `> `, `- `), as Teams shows its bar or bullet; before, it dropped them.
+- `send` keeps a code block's blank first or last line: HTML drops a line break right after `<pre>`, and a last one shows nothing, so each gets one more.
 - `messages` keeps bold, italic and strike open across a line break in a paragraph (`_foo` then `bar_`), as `send` now reads them across lines; before, it closed and reopened them on each line. An h1 or h2 that holds a line break is written underlined (`===` or `---`), as a `#` heading can't hold one.
 - Fixed: in `messages`, a bold, italic or strike nested in one of its kind closed the outer one at its own close, so `<i>foo <b>bar <i>baz</i> bim</b> bop</i>` lost its italic after "baz". The nested close is now ignored, as its open was.
 - `messages` joins two of the same bold, italic or strike side by side, also when nested or with only tags between them, so `<b>a</b><b>b</b>` shows as `**ab**` and goes back through `send` as one bold, not as `a****b`.
