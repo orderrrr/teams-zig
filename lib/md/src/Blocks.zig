@@ -666,24 +666,25 @@ fn startHeadingSetext(blocks: *Blocks, scan: *Scan, level: u8) ?Started {
     const lines = block.kind.paragraph;
     const definition_count = blocks.definitionLineCount(lines);
     if (definition_count == lines.count) return null;
-    const heading_lines: Lines = .{
-        .first = lines.first + definition_count,
-        .count = lines.count - definition_count,
-    };
-    if (definition_count > 0 and blocks.room(blocks.frame_count - 2, .leaf)) {
-        block.kind.paragraph.count = definition_count;
-        const line_number = frame.line_end;
-        blocks.close();
-        blocks.addChild(.heading, .{ .heading = .{
-            .level = level,
-            .lines = heading_lines,
-        } }, line_number);
-    } else {
-        // With no room for the paragraph of definitions, they are the heading's text.
-        block.kind = .{ .heading = .{ .level = level, .lines = lines } };
-        frame.kind = .heading;
-    }
     scan.offset = scan.end;
+    if (definition_count > 0) {
+        if (blocks.room(blocks.frame_count - 2, .leaf)) {
+            block.kind.paragraph.count = definition_count;
+            const line_number = frame.line_end;
+            blocks.close();
+            blocks.addChild(.heading, .{ .heading = .{
+                .level = level,
+                .lines = .{
+                    .first = lines.first + definition_count,
+                    .count = lines.count - definition_count,
+                },
+            } }, line_number);
+            return .leaf;
+        }
+        // With no room for a paragraph of definitions, they are the heading's text.
+    }
+    block.kind = .{ .heading = .{ .level = level, .lines = lines } };
+    frame.kind = .heading;
     return .leaf;
 }
 

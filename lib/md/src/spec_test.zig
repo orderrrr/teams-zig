@@ -173,18 +173,20 @@ fn writeWantedImage(
     if (!std.mem.endsWith(u8, html[0 .. tag_end + 1], " />")) return null;
     const end = tag_end + 1 - " />".len;
     const tag = html[0..end];
-    const alt = wantedAttribute(tag, "alt") orelse return null;
+    const alt = writeWantedImageAttribute(tag, "alt") orelse return null;
     if (in_anchor) {
         try writer.writeAll(alt);
     } else {
-        try writer.print("<a href=\"{s}\"", .{wantedAttribute(tag, "src").?});
-        if (wantedAttribute(tag, "title")) |title| try writer.print(" title=\"{s}\"", .{title});
+        try writer.print("<a href=\"{s}\"", .{writeWantedImageAttribute(tag, "src").?});
+        if (writeWantedImageAttribute(tag, "title")) |title| {
+            try writer.print(" title=\"{s}\"", .{title});
+        }
         try writer.print(">{s}</a>", .{alt});
     }
     return @intCast(end + " />".len);
 }
 
-fn wantedAttribute(tag: []const u8, comptime name: []const u8) ?[]const u8 {
+fn writeWantedImageAttribute(tag: []const u8, comptime name: []const u8) ?[]const u8 {
     const start = (std.mem.indexOf(u8, tag, " " ++ name ++ "=\"") orelse return null) +
         name.len + 3;
     const end = std.mem.indexOfScalarPos(u8, tag, start, '"') orelse return null;

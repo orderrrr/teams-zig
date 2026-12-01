@@ -3,6 +3,20 @@
 
 const std = @import("std");
 
+/// How many times longer in UTF-8 a text's folding is at most: U+0390 takes 2 bytes and its
+/// folding 6.
+pub const growth_max = 3;
+
+/// The folding of `code` in UTF-8, or null if it folds to itself.
+pub fn fold(code: u21) ?[]const u8 {
+    const index = std.sort.binarySearch(Fold, folds, code, foldOrder) orelse return null;
+    return folds[index].text;
+}
+
+fn foldOrder(code: u21, entry: Fold) std.math.Order {
+    return std.math.order(code, entry.code);
+}
+
 const case_folding_txt = @embedFile("spec/CaseFolding.txt");
 
 /// A code point and its folding in UTF-8.
@@ -17,21 +31,28 @@ const folds: []const Fold = foldsParse();
 fn foldsParse() []const Fold {
     @setEvalBranchQuota(50_000_000);
     var list: [1700]Fold = undefined;
-    var count: usize = 0;
+    var count: u32 = 0;
     var lines = std.mem.splitScalar(u8, case_folding_txt, '\n');
     while (lines.next()) |line| {
         // A line is `<code>; <status>; <mapping>; # <name>`; others are comments or empty.
         if (line.len == 0) continue;
         if (line[0] == '#') continue;
         var fields = std.mem.splitSequence(u8, line, "; ");
+        // Unicode's file holds only hexadecimal code points.
         const code = std.fmt.parseInt(u21, fields.next().?, 16) catch unreachable;
         const status = fields.next().?;
-        if (!std.mem.eql(u8, status, "C") and !std.mem.eql(u8, status, "F")) continue;
+        std.debug.assert(status.len == 1);
+        switch (status[0]) {
+            'C', 'F' => {},
+            else => continue,
+        }
         var text: []const u8 = "";
         var points = std.mem.splitScalar(u8, fields.next().?, ' ');
         while (points.next()) |point_text| {
+            // Unicode's file holds only hexadecimal code points of valid characters.
             const point = std.fmt.parseInt(u21, point_text, 16) catch unreachable;
             var bytes: [4]u8 = undefined;
+            // A valid code point always encodes.
             const len = std.unicode.utf8Encode(point, &bytes) catch unreachable;
             text = text ++ bytes[0..len];
         }
@@ -48,36 +69,12 @@ fn foldsParse() []const Fold {
 comptime {
     // Unicode 18.0.0 has 1,501 common and 105 full mappings.
     std.debug.assert(folds.len == 1606);
-}
-
-/// How many times longer in UTF-8 a text's folding is at most: U+0390 takes 2 bytes and its
-/// folding 6.
-pub const growth_max = 3;
-
-comptime {
     @setEvalBranchQuota(100_000);
     for (folds) |entry| {
+        // Each code point in the file is a valid one, so it has a length.
         const len = std.unicode.utf8CodepointSequenceLength(entry.code) catch unreachable;
-        std.debug.assert(entry.text.len <= @as(usize, growth_max) * len);
+        std.debug.assert(entry.text.len <= @as(u32, growth_max) * len);
     }
-}
-
-/// The folding of `code` in UTF-8, or null if it folds to itself.
-pub fn fold(code: u21) ?[]const u8 {
-    var low: usize = 0;
-    var high: usize = folds.len;
-    while (low < high) {
-        const middle = low + (high - low) / 2;
-        const entry = folds[middle];
-        if (entry.code < code) {
-            low = middle + 1;
-        } else if (entry.code > code) {
-            high = middle;
-        } else {
-            return entry.text;
-        }
-    }
-    return null;
 }
 
 test "fold gives a code point's full case folding, or null if it folds to itself" {

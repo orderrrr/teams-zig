@@ -7,8 +7,6 @@ const References = @import("References.zig");
 const entities = @import("entities.zig");
 const Emphasis = @import("Emphasis.zig");
 const link_syntax = @import("link_syntax.zig");
-const escapeLen = link_syntax.escapeLen;
-const TextSpan = link_syntax.TextSpan;
 
 /// Writes `text`, Markdown you typed, as a message's HTML, reading its blocks as CommonMark
 /// 0.31.2 does (`Blocks.zig`), with the owner's differences: a line break in a paragraph is
@@ -99,7 +97,8 @@ const MarkdownBlocks = struct {
                 },
                 else => {},
             }
-            if (block.blank_before or blank_pending) {
+            blank_pending = blank_pending or block.blank_before;
+            if (blank_pending) {
                 if (!container_start) try out.writer.writeAll("<p>&nbsp;</p>");
             }
             blank_pending = false;
@@ -226,9 +225,9 @@ const MarkdownBlocks = struct {
     fn writeInlineLines(out: *MarkdownBlocks, lines: Blocks.Lines) std.Io.Writer.Error!void {
         var buffer: [Blocks.text_size_max]u8 = undefined;
         const content = std.mem.trimEnd(u8, out.blocks.linesJoin(lines, &buffer), " \t");
-        try writeInline(out.writer, content, .{
+        try writeInline(out.writer, content, &.{
             .link_policy = out.link_policy,
-            .definitions = out.references.list(),
+            .references = out.references,
         });
     }
 };
@@ -242,7 +241,7 @@ const inline_special = "\\`[*_~\n&<!";
 fn writeInline(
     writer: *std.Io.Writer,
     line: []const u8,
-    context: LinkContext,
+    context: *const LinkContext,
 ) std.Io.Writer.Error!void {
     std.debug.assert(line.len <= std.math.maxInt(u32));
     var links_buffer: [link_count_max]Link = undefined;
@@ -264,8 +263,8 @@ fn writeInline(
 /// What decides a paragraph's links beyond its text.
 const LinkContext = struct {
     link_policy: LinkPolicy,
-    /// The message's link reference definitions.
-    definitions: []const References.Definition = &.{},
+    /// The message's link reference definitions; null for none.
+    references: ?*const References = null,
 };
 
 /// Reads the line's marker runs into `emphasis` and pairs them: the text of each link or image
@@ -281,6 +280,8 @@ fn emphasisFind(emphasis: *Emphasis, line: []const u8, links: []const Link) void
         // Runs are added in the order they start.
         std.debug.assert(link.start() >= index);
         while (link.start() >= texts[depth].end) {
+            // The whole line ends after every link, so `texts[0]` never ends here.
+            std.debug.assert(depth > 0);
             emphasisFindText(emphasis, line, &texts[depth], index);
             index = texts[depth].after;
             depth -= 1;
@@ -289,6 +290,8 @@ fn emphasisFind(emphasis: *Emphasis, line: []const u8, links: []const Link) void
             .start = index,
             .end = link.start(),
         });
+        // Links nest no deeper than the `[` that `linksFind` keeps open.
+        std.debug.assert(depth < link_depth_max);
         depth += 1;
         texts[depth] = .{ .chain = .{}, .end = link.close, .after = link.end };
         index = link.open + 1;
@@ -331,7 +334,7 @@ fn emphasisFindRuns(
     while (index < span.end) {
         const index_before = index;
         switch (text[index]) {
-            '\\' => index += escapeLen(text[index..]),
+            '\\' => index += link_syntax.escapeLen(text[index..]),
             '`' => index = codeEnd(text, index),
             '<' => index += if (autolinkAt(text[index..])) |autolink| autolink.end else 1,
             '*', '_', '~' => {
@@ -401,7 +404,7 @@ const Inline = struct {
         if (text[0] != '<') return false;
         const autolink = autolinkAt(text) orelse return false;
         const address = autolink.address(text);
-        if (autolinkKept(autolink, address, state.link_policy)) {
+        if (autolink.kept(text, state.link_policy)) {
             try state.writer.writeAll("<a href=\"");
             if (autolink.email) try state.writer.writeAll("mailto:");
             try writeHref(state.writer, address, .autolink);
@@ -448,7 +451,7 @@ const Inline = struct {
             state.index += 1;
             return true;
         }
-        if (escapeLen(text) != 2) return false;
+        if (link_syntax.escapeLen(text) != 2) return false;
         try writeEscaped(state.writer, text[1..2]);
         state.index += 2;
         return true;
@@ -509,7 +512,7 @@ const Inline = struct {
         // `linksFind` skips code and escapes as `next` reads them, so no link is passed over.
         std.debug.assert(link.start() >= state.index);
         if (link.start() != state.index) return false;
-        const inner = linksInside(state.links[state.link_next + 1 ..], link);
+        const inner = nextLinkInside(state.links[state.link_next + 1 ..], &link);
         state.link_next += 1 + @as(u32, @intCast(inner.len));
         std.debug.assert(state.line[link.close] == ']');
         std.debug.assert(link.close < link.end);
@@ -517,7 +520,7 @@ const Inline = struct {
 
         var tags_dropped: TagsDropped = .{ .out = state.writer };
         var text_state: Inline = .{
-            .writer = if (link.image and link.kept) &tags_dropped.writer else state.writer,
+            .writer = state.writer,
             .line = state.line,
             .index = link.open + 1,
             .end = link.close,
@@ -527,25 +530,29 @@ const Inline = struct {
             .run_next = state.run_next,
             .in_anchor = state.in_anchor or link.kept,
         };
-        if (!link.kept) {
+        if (link.kept) {
+            // An image's text is its alt text, which is plain.
+            if (link.image) text_state.writer = &tags_dropped.writer;
+            if (state.in_anchor) {
+                try text_state.writeAll();
+            } else {
+                try state.writer.writeAll("<a href=\"");
+                try writeHref(state.writer, link.url, .link);
+                if (link.title) |title| {
+                    try state.writer.writeAll("\" title=\"");
+                    try nextLinkWriteDecoded(state.writer, title);
+                }
+                try state.writer.writeAll("\">");
+                try text_state.writeAll();
+                try state.writer.writeAll("</a>");
+            }
+        } else {
             // A link `send` won't make is text; its target, as CommonMark reads it, holds no
             // markup, so a backtick there opens no code.
             if (link.image) try state.writer.writeAll("!");
             try state.writer.writeAll("[");
             try text_state.writeAll();
             try writeEscaped(state.writer, state.line[link.close..link.end]);
-        } else if (state.in_anchor) {
-            try text_state.writeAll();
-        } else {
-            try state.writer.writeAll("<a href=\"");
-            try writeHref(state.writer, link.url, .link);
-            if (link.title) |title| {
-                try state.writer.writeAll("\" title=\"");
-                try writeDecoded(state.writer, title);
-            }
-            try state.writer.writeAll("\">");
-            try text_state.writeAll();
-            try state.writer.writeAll("</a>");
         }
         state.index = link.end;
         std.debug.assert(state.index <= state.end);
@@ -656,7 +663,7 @@ const TagsDropped = struct {
 /// The most links found on a line; past it, the rest of the line is text. A text is at most
 /// 16 KiB and the shortest link, `link_shortest`, takes 3 bytes, so this finds every link in
 /// any text (`commands.zig` asserts it for `send`).
-pub const link_count_max = Blocks.text_size_max / link_shortest.len + 1;
+pub const link_count_max = @divFloor(Blocks.text_size_max, link_shortest.len) + 1;
 /// The shortest link: a reference link, for the bound above.
 pub const link_shortest = "[x]";
 /// How deep `[` nest; past it, the rest of the line is text. CommonMark sets no limit; this
@@ -687,7 +694,7 @@ const Link = struct {
     fn sendable(link: *const Link, link_policy: LinkPolicy) bool {
         if (link.close == link.open + 1) return false;
         return switch (link_policy) {
-            .web => linksFindAllowed(link.url),
+            .web => addressAllowed(link.url),
             .any => true,
         };
     }
@@ -699,7 +706,7 @@ comptime {
 
 /// The links and images inside `link`'s text: those at the start of `after`, the links listed
 /// after it.
-fn linksInside(after: []const Link, link: Link) []const Link {
+fn nextLinkInside(after: []const Link, link: *const Link) []const Link {
     var count: u32 = 0;
     while (count < after.len) : (count += 1) {
         if (after[count].start() >= link.end) break;
@@ -718,14 +725,14 @@ fn linksInside(after: []const Link, link: Link) []const Link {
 /// way.
 fn linksFind(
     line: []const u8,
-    context: LinkContext,
+    context: *const LinkContext,
     buffer: *[link_count_max]Link,
 ) []const Link {
     std.debug.assert(line.len <= std.math.maxInt(u32));
     var find: LinksFind = .{
         .line = line,
         .link_policy = context.link_policy,
-        .definitions = context.definitions,
+        .references = context.references,
         .links = buffer,
     };
     find.run();
@@ -736,7 +743,7 @@ fn linksFind(
 const LinksFind = struct {
     line: []const u8,
     link_policy: LinkPolicy,
-    definitions: []const References.Definition,
+    references: ?*const References,
     links: *[link_count_max]Link,
     links_count: u32 = 0,
     /// The `[` and `![` still open, outermost first.
@@ -756,7 +763,7 @@ const LinksFind = struct {
         while (find.index < find.line.len) {
             const index_before = find.index;
             switch (find.line[find.index]) {
-                '\\' => find.index += escapeLen(find.line[find.index..]),
+                '\\' => find.index += link_syntax.escapeLen(find.line[find.index..]),
                 '`' => find.index = codeEnd(find.line, find.index),
                 '<' => {
                     const autolink = autolinkAt(find.line[find.index..]);
@@ -811,7 +818,7 @@ const LinksFind = struct {
         }
         const brackets: LinkBrackets = .{ .open = opener.index, .close = close_index };
         var link = linksFindAt(find.line, brackets) orelse
-            linksFindReference(find.line, brackets, find.definitions) orelse return;
+            linksFindReference(find.line, brackets, find.references) orelse return;
         link.image = opener.image;
         link.kept = link.sendable(find.link_policy);
 
@@ -843,24 +850,29 @@ const LinksFind = struct {
 
 /// The reference link that `brackets` make with what follows them, as CommonMark reads one,
 /// or null: `[text][label]`, or `[text][]` or `[text]`, whose text is the label; the label
-/// names one of `definitions`. A full reference's label naming none makes no link, not even
+/// names one of `references`. A full reference's label naming none makes no link, not even
 /// one whose text is the label.
 fn linksFindReference(
     line: []const u8,
     brackets: LinkBrackets,
-    definitions: []const References.Definition,
+    references: ?*const References,
 ) ?Link {
+    std.debug.assert(brackets.close > brackets.open);
+    std.debug.assert(line[brackets.open] == '[');
+    std.debug.assert(line[brackets.close] == ']');
     const after = brackets.close + 1;
     var label = line[brackets.open + 1 .. brackets.close];
     var end = after;
     var label_is_text = true;
-    if (std.mem.startsWith(u8, line[after..], "[]")) {
-        end = after + 2;
-    } else if (std.mem.startsWith(u8, line[after..], "[")) {
-        if (link_syntax.labelEnd(line, after)) |label_end| {
-            label = line[after + 1 .. label_end - 1];
-            end = label_end;
-            label_is_text = false;
+    if (std.mem.startsWith(u8, line[after..], "[")) {
+        if (std.mem.startsWith(u8, line[after..], "[]")) {
+            end = after + 2;
+        } else {
+            if (link_syntax.labelEnd(line, after)) |label_end| {
+                label = line[after + 1 .. label_end - 1];
+                end = label_end;
+                label_is_text = false;
+            }
         }
     }
     if (label_is_text) {
@@ -868,7 +880,7 @@ fn linksFindReference(
         const text_end = link_syntax.labelEnd(line, brackets.open) orelse return null;
         if (text_end != after) return null;
     }
-    const definition = References.find(definitions, label) orelse return null;
+    const definition = (references orelse return null).find(label) orelse return null;
     return .{
         .open = brackets.open,
         .close = brackets.close,
@@ -940,6 +952,14 @@ const Autolink = struct {
     fn address(autolink: Autolink, text: []const u8) []const u8 {
         return text[1 .. autolink.end - 1];
     }
+
+    /// Whether `send` writes it as a link, by `link_policy`: an email address always is.
+    fn kept(autolink: Autolink, text: []const u8, link_policy: LinkPolicy) bool {
+        return switch (link_policy) {
+            .web => autolink.email or addressAllowed(autolink.address(text)),
+            .any => true,
+        };
+    }
 };
 
 /// The autolink `text` opens with its `<`, as CommonMark reads one: a scheme of 2 to 32
@@ -1001,7 +1021,7 @@ const LinkTarget = struct {
     url_start: u32,
     url_end: u32,
     /// The title's text, inside its quotes or parentheses.
-    title: ?TextSpan,
+    title: ?link_syntax.TextSpan,
     len_written: u32,
 };
 
@@ -1012,7 +1032,7 @@ fn linksFindTarget(text: []const u8) ?LinkTarget {
     const url_start = link_syntax.spacesEnd(text, 0);
     const url = link_syntax.destinationAt(text, url_start) orelse return null;
     var index = link_syntax.spacesEnd(text, url.end);
-    var title: ?TextSpan = null;
+    var title: ?link_syntax.TextSpan = null;
     // A title needs space before it.
     if (index > url.end) {
         if (index < text.len) {
@@ -1035,19 +1055,20 @@ fn linksFindTarget(text: []const u8) ?LinkTarget {
 /// punctuation is dropped, references decode, and each byte outside the safe set is
 /// percent-encoded, so a space is `%20` and `ö` is `%C3%B6`.
 fn writeHref(writer: *std.Io.Writer, url: []const u8, form: HrefForm) std.Io.Writer.Error!void {
+    std.debug.assert(url.len <= std.math.maxInt(u32));
     var index: u32 = 0;
-    var buffer: [4]u8 = undefined;
     while (index < url.len) {
         const byte = url[index];
         if (byte == '\\') {
             // In an autolink, a `\` is itself.
-            const len = if (form == .link) escapeLen(url[index..]) else 1;
+            const len = if (form == .link) link_syntax.escapeLen(url[index..]) else 1;
             // An escape writes the punctuation after it; a lone `\` is itself.
             try writeHrefByte(writer, url[index + len - 1]);
             index += len;
             continue;
         }
         if (byte == '&') {
+            var buffer: [4]u8 = undefined;
             if (entities.referenceAt(url[index..], &buffer)) |reference| {
                 for (reference.text) |text_byte| try writeHrefByte(writer, text_byte);
                 index += reference.len;
@@ -1060,18 +1081,19 @@ fn writeHref(writer: *std.Io.Writer, url: []const u8, form: HrefForm) std.Io.Wri
 }
 
 /// Writes a title as text: `\` escapes and references decode, and the result is escaped.
-fn writeDecoded(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
+fn nextLinkWriteDecoded(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
+    std.debug.assert(text.len <= std.math.maxInt(u32));
     var index: u32 = 0;
-    var buffer: [4]u8 = undefined;
     while (index < text.len) {
         const byte = text[index];
         if (byte == '\\') {
-            const len = escapeLen(text[index..]);
+            const len = link_syntax.escapeLen(text[index..]);
             try writeEscaped(writer, text[index + len - 1 ..][0..1]);
             index += len;
             continue;
         }
         if (byte == '&') {
+            var buffer: [4]u8 = undefined;
             if (entities.referenceAt(text[index..], &buffer)) |reference| {
                 try writeEscaped(writer, reference.text);
                 index += reference.len;
@@ -1097,16 +1119,9 @@ fn writeHrefByte(writer: *std.Io.Writer, byte: u8) std.Io.Writer.Error!void {
     try writer.print("%{X:0>2}", .{byte});
 }
 
-fn autolinkKept(autolink: Autolink, address: []const u8, link_policy: LinkPolicy) bool {
-    return switch (link_policy) {
-        .web => autolink.email or linksFindAllowed(address),
-        .any => true,
-    };
-}
-
 /// Web and `mailto:` links only (D7), so a typed `javascript:` or local path stays text.
 /// Something but spaces must follow the scheme, since `https:// ` alone is no address.
-fn linksFindAllowed(url: []const u8) bool {
+fn addressAllowed(url: []const u8) bool {
     const schemes = [_][]const u8{ "https://", "http://", "mailto:" };
     for (schemes) |scheme| {
         if (!std.ascii.startsWithIgnoreCase(url, scheme)) continue;
@@ -1149,7 +1164,7 @@ fn expectInline(line: []const u8, expected_html: []const u8) !void {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
 
-    try writeInline(&out.writer, line, .{ .link_policy = .web });
+    try writeInline(&out.writer, line, &.{ .link_policy = .web });
     try std.testing.expectEqualStrings(expected_html, out.written());
 }
 
@@ -1157,7 +1172,7 @@ fn expectInline(line: []const u8, expected_html: []const u8) !void {
 fn expectInlineRoundTrip(line: []const u8, shown: []const u8) !void {
     var html: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html.deinit();
-    try writeInline(&html.writer, line, .{ .link_policy = .web });
+    try writeInline(&html.writer, line, &.{ .link_policy = .web });
 
     var back: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer back.deinit();
@@ -1476,6 +1491,16 @@ test "writeInline parses links as CommonMark does (spec 0.31.2 examples, web add
             "[link](https://z.example/foo\\bar)",
             "<a href=\"https://z.example/foo%5Cbar\">link</a>",
         },
+    };
+    for (cases) |case| try expectInline(case[0], case[1]);
+}
+
+test "writeInline parses link titles and brackets as CommonMark does (spec 0.31.2 examples)" {
+    // As the test before: spec examples, their addresses made web ones.
+    const url = "https://z.example/uri";
+    const anchor_open = "<a href=\"" ++ url ++ "\">";
+    const titled = "<a href=\"" ++ url ++ "\" title=\"";
+    const cases = [_]struct { []const u8, []const u8 }{
         .{
             "[link](" ++ url ++ " 'title \"and\" title')",
             titled ++ "title &quot;and&quot; title\">link</a>",
@@ -1565,7 +1590,7 @@ test "writeInline writes links past its count limit as text" {
     };
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
-    try writeInline(&out.writer, &line, .{ .link_policy = .web });
+    try writeInline(&out.writer, &line, &.{ .link_policy = .web });
     try std.testing.expectEqual(link_count_max, std.mem.count(u8, out.written(), "<a href="));
     try std.testing.expect(std.mem.endsWith(u8, out.written(), "</a>" ++ link));
 }
@@ -1578,7 +1603,7 @@ fn expectHtmlRoundTrip(html_in: []const u8) !void {
 
     var html_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html_out.deinit();
-    try writeInline(&html_out.writer, shown.written(), .{ .link_policy = .web });
+    try writeInline(&html_out.writer, shown.written(), &.{ .link_policy = .web });
     try std.testing.expectEqualStrings(html_in, html_out.written());
 }
 
@@ -1590,7 +1615,7 @@ fn expectMarkdownRoundTrip(html_in: []const u8, html_expected: []const u8) !void
 
     var html_out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer html_out.deinit();
-    try writeInline(&html_out.writer, shown.written(), .{ .link_policy = .web });
+    try writeInline(&html_out.writer, shown.written(), &.{ .link_policy = .web });
     try std.testing.expectEqualStrings(html_expected, html_out.written());
 }
 
@@ -1902,7 +1927,7 @@ test "a random link messages shows goes back through send to the same address" {
 
         var html_out_buffer: [2 * round_trip_html_buffer_size]u8 = undefined;
         var html_out: std.Io.Writer = .fixed(&html_out_buffer);
-        try writeInline(&html_out, shown.buffered(), .{ .link_policy = .web });
+        try writeInline(&html_out, shown.buffered(), &.{ .link_policy = .web });
 
         // The text may come back with marks for its `*`, `_` and `~`; the address may not change.
         try std.testing.expect(std.mem.startsWith(u8, html_out.buffered(), link_start.buffered()));

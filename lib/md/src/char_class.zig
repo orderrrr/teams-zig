@@ -4,10 +4,57 @@
 //! `spec/NOTICE`).
 
 const std = @import("std");
-
-const categories_txt = @embedFile("spec/DerivedGeneralCategory.txt");
+const link_syntax = @import("link_syntax.zig");
 
 pub const Class = enum { whitespace, punctuation, other };
+
+/// The class of `code`.
+pub fn classOf(code: u21) Class {
+    switch (code) {
+        '\t', '\n', 0x0C, '\r' => return .whitespace,
+        else => {},
+    }
+    const index = std.sort.binarySearch(Range, ranges, code, classOfOrder) orelse return .other;
+    return ranges[index].class;
+}
+
+fn classOfOrder(code: u21, range: Range) std.math.Order {
+    if (code < range.low) return .lt;
+    if (code > range.high) return .gt;
+    return .eq;
+}
+
+/// The class of the character that ends at `text[index]`; the text's start counts as a space.
+/// A byte that ends no valid UTF-8 character is other.
+pub fn classBefore(text: []const u8, index: u32) Class {
+    std.debug.assert(index <= text.len);
+    if (index == 0) return .whitespace;
+    // A character is at most 4 bytes, so it starts at most 3 bytes before its last.
+    var start = index - 1;
+    for (0..3) |_| {
+        if (start == 0) break;
+        if (text[start] & 0xC0 != 0x80) break;
+        start -= 1;
+    }
+    if (start + link_syntax.charLen(text[start..index]) != index) return .other;
+    return classOfChar(text[start..index]);
+}
+
+/// The class of the character that starts at `text[index]`; the text's end counts as a space.
+/// A byte that starts no valid UTF-8 character is other.
+pub fn classAfter(text: []const u8, index: u32) Class {
+    std.debug.assert(index <= text.len);
+    if (index == text.len) return .whitespace;
+    return classOfChar(text[index..][0..link_syntax.charLen(text[index..])]);
+}
+
+/// The class of `char`, one character, or a byte that starts none, which is other.
+fn classOfChar(char: []const u8) Class {
+    const code = std.unicode.utf8Decode(char) catch return .other;
+    return classOf(code);
+}
+
+const categories_txt = @embedFile("spec/DerivedGeneralCategory.txt");
 
 /// Code points `low` to `high`, both in, of one class.
 const Range = struct {
@@ -22,33 +69,35 @@ const ranges: []const Range = rangesParse();
 fn rangesParse() []const Range {
     @setEvalBranchQuota(100_000_000);
     var list: [800]Range = undefined;
-    var count: usize = 0;
+    var count: u32 = 0;
     // The file lists categories in sections; reading only those of Zs, and P and S, which
     // come last, keeps the compile fast.
-    const spaces = categoriesSection("Space_Separator", "Line_Separator");
-    const punctuation = categoriesSection("Dash_Punctuation", null);
+    const spaces = rangesParseSection("Space_Separator", "Line_Separator");
+    const punctuation = rangesParseSection("Dash_Punctuation", null);
     var lines = std.mem.splitScalar(u8, spaces ++ punctuation, '\n');
     while (lines.next()) |line| {
         // A line is `<low>[..<high>] ; <category> # <names>`; others are comments or empty.
-        const data = std.mem.trim(u8, line[0 .. std.mem.indexOfScalar(u8, line, '#') orelse
-            line.len], " ");
+        const data_end = std.mem.indexOfScalar(u8, line, '#') orelse line.len;
+        const data = std.mem.trim(u8, line[0..data_end], " ");
         if (data.len == 0) continue;
         var fields = std.mem.splitScalar(u8, data, ';');
         const codes = std.mem.trim(u8, fields.next().?, " ");
         const category = std.mem.trim(u8, fields.next().?, " ");
-        const class: Class = if (std.mem.eql(u8, category, "Zs"))
-            .whitespace
-        else if (category[0] == 'P' or category[0] == 'S')
-            .punctuation
-        else
-            continue;
+        const class: Class = switch (category[0]) {
+            'Z' => .whitespace,
+            'P', 'S' => .punctuation,
+            else => unreachable,
+        };
         var bounds = std.mem.splitSequence(u8, codes, "..");
+        // Unicode's file holds only hexadecimal code points.
         const low = std.fmt.parseInt(u21, bounds.next().?, 16) catch unreachable;
         const high_text = bounds.next() orelse codes;
+        // As above.
         const high = std.fmt.parseInt(u21, high_text, 16) catch unreachable;
         // The file lists each category apart; sorted in place by code point as they come.
         var index = count;
-        while (index > 0 and list[index - 1].low > low) : (index -= 1) {
+        while (index > 0) : (index -= 1) {
+            if (list[index - 1].low < low) break;
             list[index] = list[index - 1];
         }
         list[index] = .{ .low = low, .high = high, .class = class };
@@ -61,11 +110,12 @@ fn rangesParse() []const Range {
     return &result;
 }
 
-/// The file's text from the header of category `first` to that of `next`, or to its end.
-fn categoriesSection(comptime first: []const u8, comptime next: ?[]const u8) []const u8 {
+/// The file's text from the header of category `first` to that of `until`; null for the
+/// file's end.
+fn rangesParseSection(comptime first: []const u8, comptime until: ?[]const u8) []const u8 {
     const header = "# General_Category=";
     const start = std.mem.indexOf(u8, categories_txt, header ++ first).?;
-    const end = if (next) |name|
+    const end = if (until) |name|
         std.mem.indexOfPos(u8, categories_txt, start, header ++ name).?
     else
         categories_txt.len;
@@ -75,53 +125,6 @@ fn categoriesSection(comptime first: []const u8, comptime next: ?[]const u8) []c
 comptime {
     // Unicode 18.0.0 lists 722 ranges of Zs, P and S.
     std.debug.assert(ranges.len == 722);
-}
-
-/// The class of `code`.
-pub fn classOf(code: u21) Class {
-    switch (code) {
-        '\t', '\n', 0x0C, '\r' => return .whitespace,
-        else => {},
-    }
-    var low: usize = 0;
-    var high: usize = ranges.len;
-    while (low < high) {
-        const middle = low + (high - low) / 2;
-        const range = ranges[middle];
-        if (range.high < code) {
-            low = middle + 1;
-        } else if (range.low > code) {
-            high = middle;
-        } else {
-            return range.class;
-        }
-    }
-    return .other;
-}
-
-/// The class of the character that ends at `text[index]`; the text's start counts as a space.
-/// A byte that ends no valid UTF-8 character is other.
-pub fn classBefore(text: []const u8, index: u32) Class {
-    std.debug.assert(index <= text.len);
-    if (index == 0) return .whitespace;
-    // A character is at most 4 bytes: a lead byte and up to 3 continuation bytes.
-    var start = index - 1;
-    while (start > 0 and index - start < 4 and text[start] & 0xC0 == 0x80) start -= 1;
-    const len = std.unicode.utf8ByteSequenceLength(text[start]) catch return .other;
-    if (start + len != index) return .other;
-    const code = std.unicode.utf8Decode(text[start..index]) catch return .other;
-    return classOf(code);
-}
-
-/// The class of the character that starts at `text[index]`; the text's end counts as a space.
-/// A byte that starts no valid UTF-8 character is other.
-pub fn classAfter(text: []const u8, index: u32) Class {
-    std.debug.assert(index <= text.len);
-    if (index == text.len) return .whitespace;
-    const len = std.unicode.utf8ByteSequenceLength(text[index]) catch return .other;
-    if (index + len > text.len) return .other;
-    const code = std.unicode.utf8Decode(text[index..][0..len]) catch return .other;
-    return classOf(code);
 }
 
 test "classOf reads a code point's class from the Unicode categories" {

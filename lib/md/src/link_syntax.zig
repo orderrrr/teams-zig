@@ -7,6 +7,11 @@ const std = @import("std");
 pub const TextSpan = struct {
     start: u32,
     end: u32,
+
+    pub fn slice(span: TextSpan, text: []const u8) []const u8 {
+        std.debug.assert(span.start <= span.end);
+        return text[span.start..span.end];
+    }
 };
 
 /// How many bytes a `\` at the start of `text` takes: 2 before punctuation, which it escapes,
@@ -103,10 +108,10 @@ pub fn titleEnd(text: []const u8, start: u32) ?u32 {
     return null;
 }
 
-/// A link reference definition, `[label]: address "title"`, as CommonMark reads one: its
-/// label, inside its brackets; its address and title, `\` escapes still in them; and where the
-/// line after it starts.
-pub const Definition = struct {
+/// A link reference definition, `[label]: address "title"`, where CommonMark reads it in a
+/// text: its label, inside its brackets; its address and title, `\` escapes still in them; and
+/// where the line after it starts.
+pub const DefinitionSpans = struct {
     label: TextSpan,
     url: TextSpan,
     title: ?TextSpan,
@@ -117,7 +122,7 @@ pub const Definition = struct {
 /// After the label's `:` and spaces comes an address, which a bare one makes non-empty; then,
 /// after spaces, a title. Only spaces may follow on the line; if more does, the title is no
 /// title, and the definition ends with the address's line, if only spaces follow that.
-pub fn definitionAt(text: []const u8) ?Definition {
+pub fn definitionAt(text: []const u8) ?DefinitionSpans {
     std.debug.assert(text.len <= std.math.maxInt(u32));
     if (!std.mem.startsWith(u8, text, "[")) return null;
     const label_end = labelEnd(text, 0) orelse return null;
@@ -126,36 +131,46 @@ pub fn definitionAt(text: []const u8) ?Definition {
     const url = destinationAt(text, url_start) orelse return null;
     if (url.end == url_start) return null;
     const label: TextSpan = .{ .start = 1, .end = label_end - 1 };
-
-    const title_start = spacesEnd(text, url.end);
-    // A title needs space before it.
-    if (title_start > url.end and title_start < text.len) {
-        if (titleEnd(text, title_start)) |title_end| {
-            if (lineRestEnd(text, title_end)) |end| return .{
-                .label = label,
-                .url = url.url,
-                .title = .{ .start = title_start + 1, .end = title_end - 1 },
-                .end = end,
-            };
-        }
+    if (definitionAtTitle(text, url.end)) |title| {
+        return .{ .label = label, .url = url.url, .title = title.span, .end = title.end };
     }
-    const end = lineRestEnd(text, url.end) orelse return null;
+    const end = definitionAtLineEnd(text, url.end) orelse return null;
     return .{ .label = label, .url = url.url, .title = null, .end = end };
 }
 
+/// A definition's title and where the line after it starts.
+const DefinitionTitle = struct {
+    span: TextSpan,
+    end: u32,
+};
+
+/// The title after an address that ends at `url_end`, if there is one with only spaces after
+/// it on its line.
+fn definitionAtTitle(text: []const u8, url_end: u32) ?DefinitionTitle {
+    const title_start = spacesEnd(text, url_end);
+    // A title needs space before it.
+    if (title_start == url_end) return null;
+    if (title_start == text.len) return null;
+    const title_end = titleEnd(text, title_start) orelse return null;
+    const end = definitionAtLineEnd(text, title_end) orelse return null;
+    return .{ .span = .{ .start = title_start + 1, .end = title_end - 1 }, .end = end };
+}
+
 /// Where the next line starts, if only spaces and tabs follow `text[start]` on its line.
-fn lineRestEnd(text: []const u8, start: u32) ?u32 {
+fn definitionAtLineEnd(text: []const u8, start: u32) ?u32 {
+    std.debug.assert(start <= text.len);
     const end = std.mem.indexOfNonePos(u8, text, start, " \t") orelse return @intCast(text.len);
     if (text[end] != '\n') return null;
     return @intCast(end + 1);
 }
 
 /// The most characters a link label holds.
-const label_len_max = 999;
+pub const label_len_max = 999;
 
 /// Where a link label that `text[start]`, a `[`, opens ends, just after its `]`, as CommonMark
 /// reads one: at most 999 characters, no `[` or `]` but escaped ones, and not only spaces and
-/// line breaks. Null if it isn't one.
+/// line breaks. Null if it isn't one. An escape is two characters; a byte that starts no valid
+/// UTF-8 character is one.
 pub fn labelEnd(text: []const u8, start: u32) ?u32 {
     std.debug.assert(text[start] == '[');
     var index = start + 1;
@@ -172,20 +187,35 @@ pub fn labelEnd(text: []const u8, start: u32) ?u32 {
             ' ', '\t', '\n' => {},
             else => blank = false,
         }
-        // UTF-8 continuation bytes are part of the character before.
-        if (byte & 0xC0 != 0x80) char_count += 1;
+        if (byte == '\\') {
+            const len = escapeLen(text[index..]);
+            char_count += len;
+            index += len;
+        } else {
+            char_count += 1;
+            index += charLen(text[index..]);
+        }
         if (char_count > label_len_max) return null;
-        index += if (byte == '\\') escapeLen(text[index..]) else 1;
     }
     return null;
+}
+
+/// How many bytes the UTF-8 character at the start of `text` takes; 1 for a byte that starts
+/// no valid one.
+pub fn charLen(text: []const u8) u3 {
+    std.debug.assert(text.len > 0);
+    const len = std.unicode.utf8ByteSequenceLength(text[0]) catch return 1;
+    if (len > text.len) return 1;
+    _ = std.unicode.utf8Decode(text[0..len]) catch return 1;
+    return len;
 }
 
 test "definitionAt reads a link reference definition as CommonMark does" {
     const text = "[Foo bar]:\n<my url>\n'title'\nnext";
     const definition = definitionAt(text).?;
-    try std.testing.expectEqualStrings("Foo bar", spanText(text, definition.label));
-    try std.testing.expectEqualStrings("my url", spanText(text, definition.url));
-    try std.testing.expectEqualStrings("title", spanText(text, definition.title.?));
+    try std.testing.expectEqualStrings("Foo bar", definition.label.slice(text));
+    try std.testing.expectEqualStrings("my url", definition.url.slice(text));
+    try std.testing.expectEqualStrings("title", definition.title.?.slice(text));
     try std.testing.expectEqualStrings("next", text[definition.end..]);
 
     // A title that has more than spaces after it on its line is no title: the definition
@@ -195,7 +225,7 @@ test "definitionAt reads a link reference definition as CommonMark does" {
     try std.testing.expectEqual(null, without_title.title);
     try std.testing.expectEqualStrings("\"title\" ok", untitled[without_title.end..]);
 
-    try std.testing.expectEqualStrings("", spanText("[foo]: <>", definitionAt("[foo]: <>").?.url));
+    try std.testing.expectEqualStrings("", definitionAt("[foo]: <>").?.url.slice("[foo]: <>"));
     try std.testing.expectEqual(null, definitionAt("[foo]: /url \"title\" ok"));
     try std.testing.expectEqual(null, definitionAt("[foo]: <bar>(baz)"));
     try std.testing.expectEqual(null, definitionAt("[foo]:"));
@@ -207,7 +237,22 @@ test "definitionAt reads a link reference definition as CommonMark does" {
     try std.testing.expectEqual(null, definitionAt("foo"));
     try std.testing.expectEqual(null, definitionAt(""));
     const escaped = "[a\\]b]: /u";
-    try std.testing.expectEqualStrings("a\\]b", spanText(escaped, definitionAt(escaped).?.label));
+    try std.testing.expectEqualStrings("a\\]b", definitionAt(escaped).?.label.slice(escaped));
+}
+
+test "labelEnd counts an escape as two characters, and a byte that starts none as one" {
+    var escapes: [1 + 2 * 500 + 1]u8 = undefined;
+    escapes[0] = '[';
+    for (0..500) |index| @memcpy(escapes[1 + 2 * index ..][0..2], "\\!");
+    escapes[escapes.len - 1] = ']';
+    try std.testing.expectEqual(null, labelEnd(&escapes, 0));
+
+    var stray: [1 + 1000 + 1]u8 = @splat(0xA0);
+    stray[0] = '[';
+    stray[stray.len - 1] = ']';
+    try std.testing.expectEqual(null, labelEnd(&stray, 0));
+    stray[1000] = ']';
+    try std.testing.expectEqual(1001, labelEnd(&stray, 0).?);
 }
 
 test "labelEnd takes at most 999 characters" {
@@ -218,8 +263,4 @@ test "labelEnd takes at most 999 characters" {
     long[1000] = 'x';
     long[1001] = ']';
     try std.testing.expectEqual(null, labelEnd(&long, 0));
-}
-
-fn spanText(text: []const u8, span: TextSpan) []const u8 {
-    return text[span.start..span.end];
 }
